@@ -334,16 +334,16 @@ func TestProfileColorsItsRequestOnly(t *testing.T) {
 	r := newTestRing(t, 6, cfg, newMounter())
 	setLED(t, r, 0, alicePurple)
 	r.Start("a")
-	r.Profile("a", "opus")
+	r.LLM("a", "opus")
 	eventually(t, "profile color while waiting", func() bool { return ledValue(t, r, 0) == opus })
 	r.Route("a", "llm")
 	time.Sleep(3 * frame)
 	if got := ledValue(t, r, 0); got != opus {
 		t.Fatalf("answer changed the profile color to %v", got)
 	}
-	r.Route("b", "llm")
-	eventually(t, "default model color", func() bool { return ledValue(t, r, 0) == llmColor })
-	r.Profile("c", "other")
+	r.LLM("b", "")
+	eventually(t, "default model color while waiting", func() bool { return ledValue(t, r, 0) == llmColor })
+	r.LLM("c", "other")
 	r.Route("c", "llm")
 	time.Sleep(3 * frame)
 	if got := ledValue(t, r, 0); got != llmColor {

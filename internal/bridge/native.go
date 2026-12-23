@@ -115,8 +115,9 @@ type Native struct {
 	DecisionDelay    time.Duration
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
-	// OnProfile is told the additional LLM of a request as soon as it is chosen, before OnRoute.
-	OnProfile func(id, profile string)
+	// OnLLM is told that an LLM will answer as soon as it is chosen, before OnRoute.
+	// The profile is empty for the default model.
+	OnLLM func(id, profile string)
 	// KeepConversation keeps the LLM route for a voice request that the speaker
 	// opens on its own right after a fully played LLM answer (listen_after_reply).
 	KeepConversation bool
@@ -712,8 +713,8 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "llm_profile", decision.LLMProfile)
 				n.mu.Lock()
-				if n.OnProfile != nil && decision.LLMProfile != "" && !p.canceled {
-					n.OnProfile(p.id, decision.LLMProfile)
+				if n.OnLLM != nil && decision.Route == "llm" && !p.canceled {
+					n.OnLLM(p.id, decision.LLMProfile)
 				}
 				n.mu.Unlock()
 				stop := func() {}

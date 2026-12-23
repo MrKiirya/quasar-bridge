@@ -400,7 +400,7 @@ func main() {
 		} else {
 			proxy.OnRoute = ring.Route
 			proxy.OnStart = ring.Start
-			proxy.OnProfile = ring.Profile
+			proxy.OnLLM = ring.LLM
 			defer ring.Off()
 			slog.Info("route_indicator", "zones", ring.Zones(), "mode", ring.Mode())
 		}

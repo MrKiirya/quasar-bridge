@@ -59,29 +59,36 @@ func TestLLMProfileOwnsItsConversation(t *testing.T) {
 	}
 }
 
-func TestNativeReportsProfileBeforeItsAnswer(t *testing.T) {
+func TestNativeReportsLLMBeforeItsAnswer(t *testing.T) {
+	for _, profile := range []string{"opus", ""} {
+		t.Run("profile="+profile, func(t *testing.T) { testNativeReportsLLM(t, profile) })
+	}
+}
+
+func testNativeReportsLLM(t *testing.T, profile string) {
 	answer := make(chan struct{})
 	cfg := DefaultRoutingConfig()
 	cfg.DefaultRoute = "llm"
-	cfg.Rules = []RoutingRule{{Name: "opus", Route: "llm", LLMProfile: "opus", Match: RoutingMatch{Regex: "."}}}
-	e := &Engine{LLMProfiles: map[string]LLMProfile{"opus": {LLM: completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
+	cfg.Rules = []RoutingRule{{Name: "opus", Route: "llm", LLMProfile: profile, Match: RoutingMatch{Regex: "."}}}
+	model := completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
 		select {
 		case <-answer:
 		case <-ctx.Done():
 		}
 		return "Ответ.", ctx.Err()
-	})}}}
+	})
+	e := &Engine{LLM: model, LLMProfiles: map[string]LLMProfile{"opus": {LLM: model}}}
 	if err := e.SetRouting(cfg); err != nil {
 		t.Fatal(err)
 	}
 	n, _, _ := soundSession(t, e)
 	events := make(chan string, 2)
-	n.OnProfile = func(id, profile string) { events <- "profile " + id + " " + profile }
+	n.OnLLM = func(id, profile string) { events <- "llm " + id + " " + profile }
 	n.OnRoute = func(id, route string) { events <- "route " + id + " " + route }
 	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"profile first opus", "route first llm"} {
+	for _, want := range []string{"llm first " + profile, "route first llm"} {
 		select {
 		case got := <-events:
 			if got != want {
@@ -90,7 +97,7 @@ func TestNativeReportsProfileBeforeItsAnswer(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("no %q", want)
 		}
-		if want == "profile first opus" {
+		if want != "route first llm" {
 			close(answer)
 		}
 	}

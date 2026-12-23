@@ -412,14 +412,14 @@ func (r *Ring) Route(id, route string) {
 	}
 }
 
-// Profile matches bridge.Native.OnProfile: the ring takes the profile's color while its answer is awaited.
-func (r *Ring) Profile(id, profile string) {
+// LLM matches bridge.Native.OnLLM: the ring takes the model's color while its answer is awaited.
+func (r *Ring) LLM(id, profile string) {
 	if r == nil {
 		return
 	}
 	key := profilePrefix + profile
 	if _, ok := r.colors[key]; !ok {
-		return
+		key = ""
 	}
 	r.mu.Lock()
 	r.profile, r.profileID = key, id
