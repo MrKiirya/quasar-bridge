@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,6 +100,38 @@ func testNativeReportsLLM(t *testing.T, profile string) {
 		}
 		if want != "route first llm" {
 			close(answer)
+		}
+	}
+}
+
+func TestClassifierChoosesLLMProfile(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	cfg.Classifier.Prompt = "выбери"
+	var prompt, answer string
+	e := &Engine{LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+		prompt = m[0].Content
+		return answer, nil
+	})}
+	for _, tc := range []struct {
+		profiles               map[string]string
+		answer, route, profile string
+	}{
+		{map[string]string{"opus": "сложные задачи"}, `{"route":"llm","llm_profile":"opus"}`, "llm", "opus"},
+		{map[string]string{"opus": "сложные задачи"}, `{"route":"llm"}`, "llm", ""},
+		{map[string]string{"opus": "сложные задачи"}, `{"route":"llm","llm_profile":"other"}`, "llm", ""},
+		{map[string]string{"opus": "сложные задачи"}, `{"route":"yandex","llm_profile":"opus"}`, "yandex", ""},
+		{nil, `{"route":"llm","llm_profile":"opus"}`, "llm", ""},
+	} {
+		cfg.Classifier.LLMProfiles, answer = tc.profiles, tc.answer
+		if err := e.SetRouting(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := e.Decide(t.Context(), "вопрос"); got.Route != tc.route || got.LLMProfile != tc.profile || got.Source != "classifier" {
+			t.Errorf("%s with %v: %+v", tc.answer, tc.profiles, got)
+		}
+		if offered := strings.Contains(prompt, `"llm_profile":"opus"} — сложные задачи`); offered != (tc.profiles != nil) || !strings.HasPrefix(prompt, "выбери") {
+			t.Errorf("profiles %v: prompt %q", tc.profiles, prompt)
 		}
 	}
 }

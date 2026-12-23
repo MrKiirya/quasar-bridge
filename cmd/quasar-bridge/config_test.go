@@ -123,6 +123,8 @@ func TestReadConfigLLMProfiles(t *testing.T) {
 	}
 	for _, body := range []string{
 		`{` + rule + `}`,
+		`{"routing":{"classifier":{"llm_profiles":{"opus":"сложное"}}}}`,
+		`{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1","model":"opus"}},"routing":{"classifier":{"llm_profiles":{"opus":" "}}}}`,
 		`{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1"}}}`,
 		`{"llm_profiles":{"opus":{"base_url":"ftp://192.0.2.1/v1","model":"opus"}}}`,
 		`{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1","model":"opus","chat_parameters":{"model":"other"}}}}`,

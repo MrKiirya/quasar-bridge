@@ -9,6 +9,7 @@ import (
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/update"
 	"github.com/skrashevich/quasar-bridge/internal/webaddress"
+	"maps"
 	"reflect"
 	"regexp"
 	"slices"
@@ -46,6 +47,24 @@ type ClassifierConfig struct {
 	Prompt    string `json:"prompt"`
 	TimeoutMS int    `json:"timeout_ms"`
 	OnError   string `json:"on_error"`
+	// LLMProfiles lets the classifier choose one of llm_profiles: name to the questions it should take.
+	LLMProfiles map[string]string `json:"llm_profiles,omitempty"`
+}
+
+// prompt appends the selectable LLM profiles to the configured prompt.
+func (c ClassifierConfig) prompt() string {
+	if len(c.LLMProfiles) == 0 {
+		return c.Prompt
+	}
+	var b strings.Builder
+	b.WriteString(c.Prompt)
+	b.WriteString("\n\nСначала выбери route по правилам выше. Только если это llm, реши, какая модель ответит. Обычная модель: {\"route\":\"llm\"}. Другие модели:")
+	for _, name := range slices.Sorted(maps.Keys(c.LLMProfiles)) {
+		answer, _ := json.Marshal(name)
+		fmt.Fprintf(&b, "\n- {\"route\":\"llm\",\"llm_profile\":%s} — %s", answer, strings.TrimSpace(c.LLMProfiles[name]))
+	}
+	b.WriteString("\nПри сомнении между моделями выбирай обычную.")
+	return b.String()
 }
 type RefusalConfig struct {
 	Enabled     bool     `json:"enabled"`
@@ -220,6 +239,11 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	}
 	if strings.TrimSpace(cfg.Classifier.Prompt) == "" {
 		return nil, errors.New("classifier prompt must not be empty")
+	}
+	for name, description := range cfg.Classifier.LLMProfiles {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(description) == "" {
+			return nil, errors.New("classifier llm_profiles require a name and a description")
+		}
 	}
 	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
 	names := map[string]bool{}
