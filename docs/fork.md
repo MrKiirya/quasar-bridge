@@ -140,5 +140,6 @@ framebuffer остаётся тёмным, до следующего запус�
 | Ключ | Описание |
 | --- | --- |
 | `llm_conversation` | Оставлять у нейросети вопрос, который колонка слушает сразу после её ответа; по умолчанию `false`, требует `listen_after_reply`, требуется перезапуск |
-| `llm_profiles` | Дополнительные модели для правил с `llm_profile`: `base_url`, `model`, `api_key_env`, `system_prompt`, `chat_parameters`; требуется перезапуск |
+| `llm_profiles` | Дополнительные модели для правил с `llm_profile` и классификатора: `base_url`, `model`, `api_key_env`, `system_prompt`, `chat_parameters`; требуется перезапуск |
+| `routing.classifier.llm_profiles` | Какие вопросы классификатор отдаёт дополнительной модели: имя профиля → описание; применяется reload без перезапуска |
 | `route_indicator` | Перекраска анимации кольца по маршруту: `enabled`, `colors`, `idle_ms`, `max_ms`; только `hybrid`, по умолчанию выключена; требуется перезапуск |
