@@ -9,6 +9,7 @@ import (
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	stat "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/request_stat"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
+	eventsource "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/data/event_source"
 
 	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
@@ -130,6 +131,41 @@ func TestNativeKeepsConversationWhenSpeakerListensAfterLLMAnswer(t *testing.T) {
 				}
 			case <-time.After(2 * time.Second):
 				t.Fatal("second request not routed")
+			}
+		})
+	}
+}
+
+func TestNativeConversationIgnoresFirmwareActivationID(t *testing.T) {
+	for _, tc := range []struct {
+		name, id, wake string
+	}{
+		{name: "no ID"},
+		{name: "firmware ID", id: "3f1c0c6e-6a0b-4b52-9a5e-2d3b7c1f9e10"},
+		{name: "not a UUID", id: "activation-1"},
+		{name: "custom wake word", id: stationWakewordTag("джарвис"), wake: stationWakewordTag("джарвис")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := make(chan string, 1)
+			n, _, _ := soundSession(t, resolverFunc(func(ctx context.Context, _ string) (Resolution, error) {
+				tag, _ := ctx.Value(wakewordTagKey{}).(string)
+				got <- tag
+				return Resolution{Route: "yandex"}, nil
+			}))
+			input := wire.Decode(voiceRequest("first"), wire.ClientToServer).Client
+			if tc.id != "" {
+				input.GetEvent().GetVoiceInput().EventSource = &eventsource.TEventSource{Id: new(tc.id)}
+			}
+			if err := n.Client(t.Context(), websocket.MessageBinary, aa(input)); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case tag := <-got:
+				if tag != tc.wake {
+					t.Fatalf("wake word tag %q, want %q", tag, tc.wake)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("request not routed")
 			}
 		})
 	}
