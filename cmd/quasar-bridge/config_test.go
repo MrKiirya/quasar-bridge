@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"quasarbridge/internal/bridge"
-	"quasarbridge/internal/indicator"
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
+	"github.com/skrashevich/quasar-bridge/internal/indicator"
 )
 
 func TestReadConfigLLMAPISettings(t *testing.T) {

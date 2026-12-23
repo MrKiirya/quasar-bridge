@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"quasarbridge/internal/journal"
+	"github.com/skrashevich/quasar-bridge/internal/journal"
 )
 
 // A proxy that decodes and reserializes unknown frames would corrupt future
