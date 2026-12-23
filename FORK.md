@@ -1,6 +1,6 @@
 # Форк
 
-Форк [skrashevich/quasar-bridge](https://github.com/skrashevich/quasar-bridge). Ветка `main` — upstream v0.8.0 плюс доработки ниже;
+Форк [skrashevich/quasar-bridge](https://github.com/skrashevich/quasar-bridge). Ветка `main` — upstream v0.8.2 и исправления после него (по `c6abbdf`) плюс доработки ниже;
 их описание — в [docs/fork.md](docs/fork.md), остальное — в [wiki upstream](https://github.com/skrashevich/quasar-bridge/wiki).
 
 | Отличие от upstream | Источник | Статус в upstream |
