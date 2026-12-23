@@ -2,7 +2,11 @@ package bridge
 
 import (
 	"context"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
@@ -56,6 +60,50 @@ func TestLLMProfileOwnsItsConversation(t *testing.T) {
 	}
 }
 
+func TestNativeReportsLLMBeforeItsAnswer(t *testing.T) {
+	for _, profile := range []string{"opus", ""} {
+		t.Run("profile="+profile, func(t *testing.T) { testNativeReportsLLM(t, profile) })
+	}
+}
+
+func testNativeReportsLLM(t *testing.T, profile string) {
+	answer := make(chan struct{})
+	cfg := DefaultRoutingConfig()
+	cfg.DefaultRoute = "llm"
+	cfg.Rules = []RoutingRule{{Name: "opus", Route: "llm", LLMProfile: profile, Match: RoutingMatch{Regex: "."}}}
+	model := completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return "Ответ.", ctx.Err()
+	})
+	e := &Engine{LLM: model, LLMProfiles: map[string]LLMProfile{"opus": {LLM: model}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := soundSession(t, e)
+	events := make(chan string, 2)
+	n.OnLLM = func(id, profile string) { events <- "llm " + id + " " + profile }
+	n.OnRoute = func(id, route string) { events <- "route " + id + " " + route }
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"llm first " + profile, "route first llm"} {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no %q", want)
+		}
+		if want != "route first llm" {
+			close(answer)
+		}
+	}
+}
+
 func TestLLMProfileRequiresLLMRouteAndBackend(t *testing.T) {
 	cfg := DefaultRoutingConfig()
 	cfg.Rules = []RoutingRule{{Name: "opus", Route: "yandex", LLMProfile: "opus", Match: RoutingMatch{ContainsAny: []string{"опус"}}}}
@@ -66,5 +114,50 @@ func TestLLMProfileRequiresLLMRouteAndBackend(t *testing.T) {
 	e := &Engine{LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { calls++; return "Ответ.", nil })}
 	if _, err := e.ResolveDecision(t.Context(), "вопрос", RouteDecision{Route: "llm", LLMProfile: "opus"}); err == nil || calls != 0 {
 		t.Fatalf("missing profile: err=%v, default model calls=%d", err, calls)
+	}
+}
+
+func TestSupersededRequestDoesNotReportLLM(t *testing.T) {
+	decide := make(chan struct{})
+	var once sync.Once
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	started := make(chan struct{})
+	e := &Engine{LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+		once.Do(func() { close(started) })
+		<-decide
+		return `{"route":"llm"}`, nil
+	})}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := soundSession(t, e)
+	reported := make(chan string, 2)
+	n.OnLLM = func(id, _ string) { reported <- id }
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("classifier was not asked")
+	}
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("second")); err != nil {
+		t.Fatal(err)
+	}
+	close(decide)
+	timeout := time.After(500 * time.Millisecond)
+	var got []string
+	for {
+		select {
+		case id := <-reported:
+			got = append(got, id)
+			continue
+		case <-timeout:
+		}
+		break
+	}
+	if len(got) != 1 || got[0] != "second" {
+		t.Fatalf("reported %v, want only the newest request", got)
 	}
 }

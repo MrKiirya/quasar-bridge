@@ -327,6 +327,41 @@ func TestColorChangeKeepsTakeoverAndReleaseAllowsNext(t *testing.T) {
 	eventually(t, "second takeover", func() bool { return m.mounted() == 18 && m.bindCount() == 36 })
 }
 
+func TestProfileColorsItsRequestOnly(t *testing.T) {
+	cfg := config(10000, 60000)
+	cfg.Colors["llm:opus"] = "#ff0080"
+	cfg.Colors["llm:plain"] = ""
+	opus := [3]int{0xff, 0x00, 0x80}
+	r := newTestRing(t, 6, cfg, newMounter())
+	setLED(t, r, 0, alicePurple)
+	r.Start("a")
+	r.LLM("a", "opus")
+	eventually(t, "profile color while waiting", func() bool { return ledValue(t, r, 0) == opus })
+	r.Route("a", "llm")
+	time.Sleep(3 * frame)
+	if got := ledValue(t, r, 0); got != opus {
+		t.Fatalf("answer changed the profile color to %v", got)
+	}
+	r.Route("b", "llm")
+	eventually(t, "another request's own color", func() bool { return ledValue(t, r, 0) == llmColor })
+	r.LLM("a", "opus")
+	eventually(t, "profile color again", func() bool { return ledValue(t, r, 0) == opus })
+	r.LLM("b", "")
+	eventually(t, "default model color while waiting", func() bool { return ledValue(t, r, 0) == llmColor })
+	r.LLM("c", "other")
+	r.Route("c", "llm")
+	time.Sleep(3 * frame)
+	if got := ledValue(t, r, 0); got != llmColor {
+		t.Fatalf("profile without a color painted %v", got)
+	}
+	r.LLM("d", "plain")
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.route != "llm:plain" {
+		t.Fatalf("profile with an empty color uses %q", r.route)
+	}
+}
+
 func TestUncoloredRouteWhileIdleLeavesRingAlone(t *testing.T) {
 	m := newMounter()
 	r := newTestRing(t, 6, config(600, 60000), m)
