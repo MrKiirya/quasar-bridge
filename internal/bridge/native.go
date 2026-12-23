@@ -713,7 +713,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "llm_profile", decision.LLMProfile)
 				n.mu.Lock()
-				if n.OnLLM != nil && decision.Route == "llm" && !p.canceled {
+				if n.OnLLM != nil && decision.Route == "llm" && !p.canceled && n.listenTurn == p {
 					n.OnLLM(p.id, decision.LLMProfile)
 				}
 				n.mu.Unlock()

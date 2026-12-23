@@ -147,6 +147,9 @@ type Ring struct {
 	mount  mounter
 	wave   func(zone int, elapsed time.Duration) float64
 
+	// configured also holds the routes whose empty color keeps the firmware's own.
+	configured map[string]string
+
 	mu     sync.Mutex
 	route  string
 	signal chan struct{}
@@ -310,7 +313,7 @@ func newRing(cfg Config, root, standIns string, m mounter, wave func(int, time.D
 	if err := os.Chmod(standIns, 0o755); err != nil {
 		return nil, err
 	}
-	r := &Ring{state: filepath.Join(standIns, triggerState), colors: map[string][3]int{}, idle: time.Duration(cfg.IdleMS) * time.Millisecond, max: time.Duration(cfg.MaxMS) * time.Millisecond, mount: m, wave: wave, signal: make(chan struct{}, 1), done: make(chan struct{}), exited: make(chan struct{})}
+	r := &Ring{state: filepath.Join(standIns, triggerState), colors: map[string][3]int{}, configured: cfg.Colors, idle: time.Duration(cfg.IdleMS) * time.Millisecond, max: time.Duration(cfg.MaxMS) * time.Millisecond, mount: m, wave: wave, signal: make(chan struct{}, 1), done: make(chan struct{}), exited: make(chan struct{})}
 	for route, color := range cfg.Colors {
 		if color != "" {
 			v, _ := strconv.ParseUint(color[1:], 16, 32)
@@ -418,7 +421,7 @@ func (r *Ring) LLM(id, profile string) {
 		return
 	}
 	key := profilePrefix + profile
-	if _, ok := r.colors[key]; !ok {
+	if _, ok := r.configured[key]; !ok {
 		key = ""
 	}
 	r.mu.Lock()
