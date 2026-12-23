@@ -45,7 +45,7 @@ def build(arch="arm64", output=None, binary=None, tag=None, upx=False,
         if not binary:
             env = dict(os.environ, CGO_ENABLED="0", GOOS="linux",
                        GOARCH="arm" if arch == "armv7" else "arm64", GOARM="7")
-            subprocess.run(["go", "build", "-trimpath", f"-ldflags=-s -w -X quasarbridge/internal/update.Version={version}", "-o",
+            subprocess.run(["go", "build", "-trimpath", f"-ldflags=-s -w -X github.com/skrashevich/quasar-bridge/internal/update.Version={version}", "-o",
                             str(executable), "./cmd/quasar-bridge"], cwd=ROOT, env=env, check=True)
         check_elf(executable, arch)
         # station-airplay embeds both required audio ABIs inside the receiver.
@@ -109,7 +109,7 @@ if __name__ == "__main__":
     parser.add_argument("--tag", help="stable release tag; otherwise build a dev archive")
     parser.add_argument("--upx", action="store_true",
                         help="compress with UPX -6 --no-lzma and verify before packaging")
-    parser.add_argument("--version", help="fork build version instead of a release tag, e.g. 0.8.0+mrkiirya.12")
+    parser.add_argument("--version", help="fork build version instead of a release tag, e.g. 0.8.2+mrkiirya.12")
     args = parser.parse_args()
     build(args.arch, args.output, args.binary, args.tag, args.upx,
           args.pcm_armv7_binary, args.pcm_arm64_binary, args.version)

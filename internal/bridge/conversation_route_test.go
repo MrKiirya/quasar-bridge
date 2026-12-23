@@ -10,7 +10,7 @@ import (
 	stat "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/request_stat"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 
-	"quasarbridge/internal/wire"
+	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
 
 func TestDecideKeepsConversationAfterRules(t *testing.T) {
@@ -137,23 +137,122 @@ func TestNativeKeepsConversationWhenSpeakerListensAfterLLMAnswer(t *testing.T) {
 
 func TestArmConversationOnlyForSuccessfulNewestLLMAnswer(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		p      nativeRequest
-		latest string
-		listen bool
-		want   bool
+		name       string
+		p          nativeRequest
+		superseded bool
+		listen     bool
+		scheduled  bool
+		want       bool
 	}{
-		{"llm", nativeRequest{id: "a", route: "llm"}, "a", true, true},
-		{"no listen", nativeRequest{id: "a", route: "llm"}, "a", false, false},
-		{"home", nativeRequest{id: "a", route: "home"}, "a", true, false},
-		{"error answer", nativeRequest{id: "a", route: "llm", failed: true}, "a", true, false},
-		{"canceled", nativeRequest{id: "a", route: "llm", canceled: true}, "a", true, false},
-		{"newer request", nativeRequest{id: "a", route: "llm"}, "b", true, false},
+		{name: "llm", p: nativeRequest{route: "llm"}, listen: true, want: true},
+		{name: "no listen", p: nativeRequest{route: "llm"}},
+		{name: "home", p: nativeRequest{route: "home"}, listen: true},
+		{name: "error answer", p: nativeRequest{route: "llm", failed: true}, listen: true},
+		{name: "canceled", p: nativeRequest{route: "llm", canceled: true}, listen: true},
+		{name: "newer request", p: nativeRequest{route: "llm"}, superseded: true, listen: true},
+		{name: "streamed", p: nativeRequest{route: "llm", streaming: true}, listen: true, scheduled: true, want: true},
+		{name: "streamed without scheduled listening", p: nativeRequest{route: "llm", streaming: true}, listen: true},
 	} {
-		n := &Native{latest: tc.latest}
+		tc.p.id = "a"
+		n := &Native{listenTurn: &tc.p}
+		if tc.superseded {
+			n.listenTurn = &nativeRequest{id: "b"}
+		}
+		if tc.scheduled {
+			n.stopListenAbort = func() bool { return true }
+		}
 		n.armConversation(&tc.p, tc.listen)
 		if got := n.listening == "a"; got != tc.want {
 			t.Errorf("%s: armed=%v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A slow answer schedules listening once, in its start envelope. The request
+// the speaker then opens continues the conversation; a revoked one does not.
+func TestDeferredAnswerKeepsConversationWithOneListen(t *testing.T) {
+	for _, revoked := range []bool{false, true} {
+		t.Run(map[bool]string{false: "played", true: "revoked"}[revoked], func(t *testing.T) {
+			release := make(chan struct{})
+			got := make(chan bool, 2)
+			n, up, down := soundSession(t, conversationProbe{release, got})
+			n.KeepConversation = true
+			n.ProgressAfter = time.Millisecond
+			send := func(b []byte) {
+				t.Helper()
+				if err := n.Client(t.Context(), websocket.MessageBinary, b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			nextTTS := func() string {
+				t.Helper()
+				for {
+					if e := nextSoundFrame(t, up).Client.GetEvent(); e.GetTtsGenerate() != nil {
+						return e.GetHeader().GetMessageId()
+					}
+				}
+			}
+			send(voiceRequest("first"))
+			if <-got {
+				t.Fatal("first request continues nothing")
+			}
+			feedSpeech(t, n, nextTTS(), 72, false)
+			close(release)
+			final := nextTTS()
+			if revoked {
+				send(cloudGateCancel("first"))
+			} else {
+				feedSpeech(t, n, final, 88, false)
+			}
+			envelopes, last := 0, 0
+			for len(down) > 0 {
+				e := (<-down).Server.GetEvent()
+				if e.GetAliceResponse().GetVoiceResponse().GetShouldListen() {
+					envelopes++
+				}
+				if d := e.GetDeferredAliceResponse(); d.GetBaseResponse().GetShouldListen() {
+					if !d.GetIsLast() {
+						t.Fatal("intermediate part asked to listen")
+					}
+					last++
+				}
+			}
+			if envelopes != 1 || last != 1 {
+				t.Fatalf("listen requested by %d envelopes and %d final parts", envelopes, last)
+			}
+			send(requestStat("first", true, false))
+			send(voiceRequest("second"))
+			select {
+			case c := <-got:
+				if c == revoked {
+					t.Fatalf("conversation=%v", c)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("second request not routed")
+			}
+		})
+	}
+}
+
+type conversationProbe struct {
+	release <-chan struct{}
+	got     chan<- bool
+}
+
+func (r conversationProbe) Decide(ctx context.Context, _ string) RouteDecision {
+	r.got <- Conversation(ctx)
+	return RouteDecision{Route: "llm"}
+}
+
+func (r conversationProbe) Resolve(ctx context.Context, text string) (Resolution, error) {
+	return r.ResolveDecision(ctx, text, r.Decide(ctx, text))
+}
+
+func (r conversationProbe) ResolveDecision(ctx context.Context, _ string, _ RouteDecision) (Resolution, error) {
+	select {
+	case <-r.release:
+		return Resolution{Route: "llm", Answer: "Ответ."}, nil
+	case <-ctx.Done():
+		return Resolution{}, ctx.Err()
 	}
 }

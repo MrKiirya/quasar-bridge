@@ -21,15 +21,16 @@ import (
 	header "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/common/event_header"
 	continuation "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/continue_request"
 	ack "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/input_start_ack"
+	stream "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/stream_control"
 	tts "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/events/tts_generate"
 	client "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/client"
 	server "github.com/skrashevich/quasar-go-genproto/proto/alice/protos/api/alicekit/protocol/server"
 	"google.golang.org/protobuf/proto"
 
-	"quasarbridge/internal/dialogue"
-	"quasarbridge/internal/reply"
-	"quasarbridge/internal/sound"
-	"quasarbridge/internal/wire"
+	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	"github.com/skrashevich/quasar-bridge/internal/reply"
+	"github.com/skrashevich/quasar-bridge/internal/sound"
+	"github.com/skrashevich/quasar-bridge/internal/wire"
 )
 
 type Resolution struct {
@@ -71,6 +72,9 @@ type nativeRequest struct {
 	ctx                             context.Context
 	cancel                          context.CancelFunc
 	started, canceled, local, cloud bool
+	outputPending                   bool
+	cloudFrames                     []cloudFrame
+	cloudBytes                      int
 	continuation                    []byte
 	ttsID                           string
 	progressTTS                     string
@@ -94,10 +98,15 @@ type Native struct {
 	up, down         Sender
 	resolver         Resolver
 	mu               sync.Mutex
+	listenTurn       *nativeRequest // Most recently accepted input on this speaker connection.
+	stopListenAbort  func() bool    // Non-nil only after this turn actually sent ShouldListen.
+	serverMu         sync.Mutex     // Orders inbound output and pending response replay.
 	requests         map[string]*nativeRequest
 	tts              map[string]*nativeRequest
 	streams          map[uint32]*nativeRequest
 	blocked          map[uint32]*nativeRequest
+	cloudStreams     map[uint32]*nativeRequest
+	cloudBytes       int
 	wg               sync.WaitGroup
 	OnRoute          func(id, route string)
 	OnStart          func(id string)
@@ -109,10 +118,8 @@ type Native struct {
 	// KeepConversation keeps the LLM route for a voice request that the speaker
 	// opens on its own right after a fully played LLM answer (listen_after_reply).
 	KeepConversation bool
-	// latest is the newest request; listening is the last LLM answer that asked
-	// the speaker to listen again; played is the last request whose answer
-	// finished playing uninterrupted.
-	latest    string
+	// listening is the last LLM answer that asked the speaker to listen again;
+	// played is the last request whose answer finished playing uninterrupted.
 	listening string
 	played    playedAnswer
 }
@@ -129,20 +136,26 @@ const followGap = time.Second
 
 func NewNative(ctx context.Context, up, down Sender, resolver Resolver) *Native {
 	ctx, cancel := context.WithCancel(ctx)
-	return &Native{connectionScope: newID(), ctx: ctx, cancel: cancel, up: up, down: down, resolver: resolver, ShouldListen: true, requests: map[string]*nativeRequest{}, tts: map[string]*nativeRequest{}, streams: map[uint32]*nativeRequest{}, blocked: map[uint32]*nativeRequest{}}
+	return &Native{connectionScope: newID(), ctx: ctx, cancel: cancel, up: up, down: down, resolver: resolver, ShouldListen: true, requests: map[string]*nativeRequest{}, tts: map[string]*nativeRequest{}, streams: map[uint32]*nativeRequest{}, blocked: map[uint32]*nativeRequest{}, cloudStreams: map[uint32]*nativeRequest{}}
 }
 func (n *Native) Close() {
 	n.cancel()
 	n.mu.Lock()
+	n.disarmListenLocked()
+	n.listenTurn = nil
 	for _, p := range n.requests {
 		p.canceled = true
 		p.cancel()
 		p.expires.Stop()
+		n.takeCloudLocked(p, false)
 	}
 	n.mu.Unlock()
 	n.wg.Wait()
 }
 func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byte) error {
+	if err := n.ctx.Err(); err != nil {
+		return err
+	}
 	if k == websocket.MessageBinary {
 		n.collectWhisperAudio(data)
 	}
@@ -204,7 +217,7 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		playerState := nativePlaybackState(req)
 		pctx = sound.WithPlaybackState(pctx, playerState)
 		slog.Info("native_player_state", "request", requestTag(id), "present", playerState.Present, "player_state", playerState.PlayerState, "offset_known", playerState.OffsetKnown, "offset_ms", playerState.OffsetMS, "has_stream", playerState.StreamID != "", "stream_tag", requestTag(playerState.StreamID))
-		p := &nativeRequest{id: id, request: proto.Clone(req).(*request.TAliceRequestProto), text: req.GetRequest().GetEvent().GetText(), ctx: pctx, cancel: cancel}
+		p := &nativeRequest{id: id, request: proto.Clone(req).(*request.TAliceRequestProto), text: req.GetRequest().GetEvent().GetText(), ctx: pctx, cancel: cancel, outputPending: true}
 		p.ctx = sound.WithPlayer(p.ctx, func(ctx context.Context, request sound.Request) error {
 			return n.queueSound(ctx, p, request)
 		})
@@ -231,10 +244,22 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 			p.ctx = preparer.Prepare(p.ctx)
 		}
 		p.expires = time.AfterFunc(90*time.Second, func() {
+			n.serverMu.Lock()
+			defer n.serverMu.Unlock()
 			n.mu.Lock()
 			defer n.mu.Unlock()
 			p.canceled = true
 			p.cancel()
+			if n.listenTurn == p {
+				n.abortListenLocked(p)
+				n.listenTurn = nil
+			}
+			if len(p.cloudFrames) > 0 || n.hasCloudStreamLocked(p) {
+				// Expiry cannot release an orphaned TTS stream to the speaker.
+				// Fail this connection closed instead of keeping unbounded tombstones.
+				n.cancel()
+			}
+			n.takeCloudLocked(p, false)
 			delete(n.requests, p.id)
 			delete(n.tts, p.ttsID)
 			delete(n.tts, p.progressTTS)
@@ -266,10 +291,11 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		}
 		// Any later request ends the conversation unless it is answered by the LLM again.
 		n.listening = ""
-		n.latest = id
 		if n.OnStart != nil {
 			n.OnStart(id)
 		}
+		n.disarmListenLocked()
+		n.listenTurn = p
 		n.mu.Unlock()
 		if p.gated {
 			gated, err := wire.EnableApproval(f)
@@ -310,6 +336,8 @@ func (n *Native) Client(ctx context.Context, k websocket.MessageType, data []byt
 		if p != nil {
 			p.canceled = true
 			p.cancel()
+			n.abortListenLocked(p)
+			n.takeCloudLocked(p, true)
 			ttsID = p.ttsID
 		}
 		n.mu.Unlock()
@@ -341,6 +369,18 @@ func (n *Native) findLocked(h *header.TEventHeader) (*nativeRequest, bool) {
 	return nil, false
 }
 func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byte) error {
+	n.serverMu.Lock()
+	defer n.serverMu.Unlock()
+	if err := n.ctx.Err(); err != nil {
+		return err
+	}
+	if held, err := n.holdCloud(wire.Decode(data, wire.ServerToClient), k, data); held || err != nil {
+		return err
+	}
+	return n.server(ctx, k, data)
+}
+
+func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byte) error {
 	f := wire.Decode(data, wire.ServerToClient)
 	if f.Server == nil {
 		if len(data) >= 4 {
@@ -354,6 +394,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 				}
 				if err != nil {
 					p.cancel()
+					n.abortListenLocked(p)
 				}
 				n.mu.Unlock()
 				return err
@@ -368,7 +409,9 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 	if sc := f.Server.GetStreamControl(); sc != nil {
 		n.mu.Lock()
 		if n.blocked[uint32(sc.GetStreamId())] != nil {
-			delete(n.blocked, uint32(sc.GetStreamId()))
+			if sc.GetClose() != nil {
+				delete(n.blocked, uint32(sc.GetStreamId()))
+			}
 			n.mu.Unlock()
 			return nil
 		}
@@ -385,9 +428,14 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 				n.mu.Unlock()
 				return nil
 			}
+			if close := sc.GetClose(); close != nil && close.GetReason() != stream.TStreamControl_TActionClose_OK && p.streaming {
+				n.abortListenLocked(p)
+				p.cancel()
+			}
 			if (p.streaming || p.markedTTS) && sc.GetClose() != nil {
 				if err := p.audio.endSource(); err != nil {
 					p.cancel()
+					n.abortListenLocked(p)
 					n.mu.Unlock()
 					return err
 				}
@@ -415,15 +463,22 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 			}
 			sc.MessageId = p.id
 			finalSpeech := sc.GetClose() != nil && (!p.streaming || !p.audioIsProgress)
-			n.mu.Unlock()
 			out, err := f.Marshal()
 			if err != nil {
+				n.abortListenLocked(p)
+				n.mu.Unlock()
 				return err
 			}
 			err = n.down(ctx, k, out)
-			if err == nil && finalSpeech {
+			if err != nil {
+				n.abortListenLocked(p)
+			} else if finalSpeech && sc.GetClose().GetReason() == stream.TStreamControl_TActionClose_OK {
+				if n.listenTurn == p {
+					n.disarmListenLocked()
+				}
 				reply.Delivered(p.ctx)
 			}
+			n.mu.Unlock()
 			return err
 		}
 		drop := original != nil && original.local && (original.header.StreamId == nil || sc.GetStreamId() != original.header.GetStreamId())
@@ -458,8 +513,25 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	if isTTS {
 		if p.canceled {
+			if e.GetTtsSpeak() != nil {
+				n.blocked[uint32(e.GetHeader().GetStreamId())] = p
+			}
 			n.mu.Unlock()
 			return nil
+		}
+		if e.GetEventException() != nil {
+			h := e.GetHeader()
+			ref := h.GetSubRequestRef()
+			current := p.ttsID == h.GetRefMessageId() || p.ttsID == ref.GetMessageId() || p.ttsID == ref.GetRequestId()
+			// The progress synthesis can already be finished while its ID is still current.
+			if !current || (p.ttsID == p.progressTTS && p.audioWaiting) {
+				n.mu.Unlock()
+				return nil
+			}
+			p.canceled = true
+			p.cancel()
+			n.abortListenLocked(p)
+			n.takeCloudLocked(p, true)
 		}
 		e.Header.RefMessageId = p.id
 		if ref := e.Header.SubRequestRef; ref != nil {
@@ -471,6 +543,7 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 			if p.streaming || p.markedTTS {
 				if e.GetTtsSpeak().GetFormat() != "audio/opus" {
 					p.cancel()
+					n.abortListenLocked(p)
 					n.mu.Unlock()
 					return errors.New("joining speech segments requires Opus")
 				}
@@ -497,8 +570,12 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 
 	if f.Kind() == "TtsSpeak" {
 		p.ttsStarted = true
+		stream := uint32(e.GetHeader().GetStreamId())
+		if n.cloudStreams[stream] == nil && !p.local && !p.canceled {
+			n.cloudStreams[stream] = p
+		}
 		if p.local || p.canceled {
-			n.blocked[uint32(e.GetHeader().GetStreamId())] = p
+			n.blocked[stream] = p
 		}
 	}
 	if p.local || p.canceled {
@@ -551,12 +628,6 @@ func (n *Native) Server(ctx context.Context, k websocket.MessageType, data []byt
 	}
 	emptyFinal := false
 	switch f.Kind() {
-	case "AliceResponse":
-		if !p.cloud {
-			p.canceled = true
-			p.cancel()
-			slog.Warn("native_approval_not_honored", "request", requestTag(p.id))
-		}
 	case "ServerRequestReady":
 		slog.Info("native_server_ready", "request", requestTag(p.id))
 	case "AsrResult":
@@ -637,12 +708,10 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
-				n.mu.Lock()
-				p.listenOnStreamStart = decision.Source == "dialogue_retry"
-				n.mu.Unlock()
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
+					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
 				result, err = routed.ResolveDecision(p.ctx, text, decision)
@@ -678,9 +747,11 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				result.Answer = "Сейчас не получилось получить ответ локальной модели."
 			}
 		}
+		n.serverMu.Lock()
 		n.mu.Lock()
 		if p.canceled {
 			n.mu.Unlock()
+			n.serverMu.Unlock()
 			return
 		}
 		if n.OnRoute != nil {
@@ -688,8 +759,24 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		}
 		p.route = result.Route
 		p.failed = err != nil
+		p.outputPending = false
 		if result.Route == "yandex" {
+			if p.streaming {
+				// A local player is already open and the cloud request was canceled.
+				// Switching executors here would leave two incompatible streams.
+				p.canceled = true
+				p.cancel()
+				n.abortListenLocked(p)
+				n.takeCloudLocked(p, true)
+				n.cancel()
+				n.mu.Unlock()
+				n.serverMu.Unlock()
+				slog.Warn("native_cloud_route_after_local_stream", "request", requestTag(p.id))
+				return
+			}
+			p.local = false
 			p.cloud = true
+			frames := n.takeCloudLocked(p, false)
 			var err error
 			if p.gated {
 				control := p.continuation
@@ -706,15 +793,25 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				}
 			}
 			n.mu.Unlock()
+			if err == nil {
+				err = n.replayCloud(p.ctx, p, frames)
+			}
+			if err != nil {
+				p.cancel()
+				n.cancel()
+			}
+			n.serverMu.Unlock()
 			slog.Info("native_route", "request", requestTag(p.id), "route", "yandex", "sent", err == nil)
 			return
 		}
 		p.local = true
+		n.takeCloudLocked(p, true)
 		if !p.streaming {
 			p.ttsID = newID()
 			n.tts[p.ttsID] = p
 		}
 		n.mu.Unlock()
+		n.serverMu.Unlock()
 		slog.Info("native_route", "request", requestTag(p.id), "route", result.Route)
 		if p.gated && !p.streaming {
 			if err := n.sendCancel(p.ctx, p.id); err != nil {
@@ -722,6 +819,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			}
 		}
 		if err := n.reply(p, result); err != nil {
+			p.cancel()
 			slog.Warn("native_reply_failed", "request", requestTag(p.id))
 		}
 	})
@@ -783,7 +881,12 @@ func (n *Native) reply(p *nativeRequest, result Resolution) error {
 func (n *Native) armConversation(p *nativeRequest, listen bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if listen && p.route == "llm" && !p.failed && !p.canceled && n.latest == p.id {
+	// A streamed answer listens only if its start envelope asked for it and the
+	// request has not been revoked since.
+	if p.streaming && n.stopListenAbort == nil {
+		return
+	}
+	if listen && p.route == "llm" && !p.failed && !p.canceled && n.listenTurn == p {
 		n.listening = p.id
 	}
 }
@@ -852,6 +955,7 @@ func (n *Native) discardStale(p *nativeRequest) {
 	n.mu.Lock()
 	p.canceled = true
 	p.cancel()
+	n.takeCloudLocked(p, true)
 	n.mu.Unlock()
 	_ = n.sendCancel(n.ctx, p.id)
 }
