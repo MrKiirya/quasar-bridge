@@ -33,6 +33,13 @@ type MusicStarter interface {
 	CanStartMusic(string) bool
 	StartMusic(context.Context, string) (string, error)
 }
+
+// LLMProfile is an additional model that a routing rule can select. It answers
+// on its own: the bridge's tools stay with the default model.
+type LLMProfile struct {
+	LLM          Completer
+	SystemPrompt string // Empty keeps Engine.SystemPrompt.
+}
 type Engine struct {
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
@@ -41,6 +48,7 @@ type Engine struct {
 	AirPlay       AirPlayController
 	LLM           Completer
 	Assistant     Completer
+	LLMProfiles   map[string]LLMProfile
 	Home          HomeHandler
 	Playback      PlaybackController
 	Music         MusicStarter
@@ -197,28 +205,37 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		result.Answer = answer
 		return result, err
 	case "llm":
-		return e.Fallback(ctx, text)
+		return e.answer(ctx, text, decision.LLMProfile)
 	default:
 		return Resolution{Route: "yandex"}, nil
 	}
 }
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
+	return e.answer(ctx, text, "")
+}
+func (e *Engine) answer(ctx context.Context, text, profile string) (Resolution, error) {
 	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
 		text = webaddress.Normalize(text)
 	}
 	r := Resolution{Route: "llm"}
-	if e.LLM == nil && e.Assistant == nil {
-		return r, errors.New("LLM is not configured")
-	}
-	answerer := e.LLM
+	answerer, system := e.LLM, e.SystemPrompt
 	if e.Assistant != nil {
 		answerer = e.Assistant
+	}
+	if profile != "" {
+		selected := e.LLMProfiles[profile]
+		answerer = selected.LLM
+		if strings.TrimSpace(selected.SystemPrompt) != "" {
+			system = selected.SystemPrompt
+		}
+	}
+	if answerer == nil {
+		return r, errors.New("LLM is not configured")
 	}
 	ctx, snapshot, ticket := e.dialogue().Start(ctx)
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled
 	}
-	system := e.SystemPrompt
 	if strings.TrimSpace(system) == "" {
 		system = defaultSystemPrompt
 	}
@@ -244,7 +261,7 @@ func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) 
 		return r, err
 	}
 	r.setModelAnswer(answer, e.TTSMarkup)
-	if !e.dialogue().Commit(ctx, ticket, text, r.Answer, private) {
+	if !e.dialogue().CommitProfile(ctx, ticket, profile, text, r.Answer, private) {
 		return Resolution{Route: r.Route}, context.Canceled
 	}
 	return r, nil
@@ -343,14 +360,14 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	// Addressing Alice or a custom wake word again leaves the conversation.
 	if Conversation(ctx) && wakewordTag == "" && !strings.HasPrefix(dialogue.Normalize(text), "алиса") {
-		d := RouteDecision{Route: "llm", Source: "conversation"}
+		d := RouteDecision{Route: "llm", Source: "conversation", LLMProfile: snapshot.LLMProfile}
 		if e.Music != nil && e.Music.CanStartMusic(text) {
 			d.Route = "music"
 		}
 		return d
 	}
 	if len(snapshot.Messages) > 0 && dialogue.IsFollowup(text) {
-		return RouteDecision{Route: snapshot.Route, Source: "dialogue"}
+		return RouteDecision{Route: snapshot.Route, Source: "dialogue", LLMProfile: snapshot.LLMProfile}
 	}
 	if !p.classifierEnabled {
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}

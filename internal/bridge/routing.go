@@ -23,11 +23,14 @@ type RoutingConfig struct {
 	Classifier   ClassifierConfig `json:"classifier"`
 	Refusal      RefusalConfig    `json:"refusal"`
 }
+
+// RoutingRule may select one of llm_profiles; an empty LLMProfile keeps the default model.
 type RoutingRule struct {
-	Name     string       `json:"name"`
-	Route    string       `json:"route"`
-	Disabled bool         `json:"disabled,omitzero"`
-	Match    RoutingMatch `json:"match"`
+	Name       string       `json:"name"`
+	Route      string       `json:"route"`
+	Disabled   bool         `json:"disabled,omitzero"`
+	LLMProfile string       `json:"llm_profile,omitempty"`
+	Match      RoutingMatch `json:"match"`
 }
 type RoutingMatch struct {
 	WakeWords         []string   `json:"wake_words,omitempty"`
@@ -50,15 +53,17 @@ type RefusalConfig struct {
 	ContainsAny []string `json:"contains_any"`
 }
 type RouteDecision struct {
-	ticket   dialogue.Ticket
-	prepared bool
-	Route    string `json:"route"`
-	Rule     string `json:"rule,omitempty"`
-	Source   string `json:"source"`
+	ticket     dialogue.Ticket
+	prepared   bool
+	Route      string `json:"route"`
+	Rule       string `json:"rule,omitempty"`
+	Source     string `json:"source"`
+	LLMProfile string `json:"llm_profile,omitempty"`
 }
 type compiledRule struct {
 	musicFromSite     bool // Only the unchanged shipped rule uses semantic music negation.
 	name, route       string
+	llmProfile        string
 	wakewordTags      []string
 	any, none, prefix []string
 	groups            [][]string
@@ -228,11 +233,14 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 		if !directRoute(rule.Route) {
 			return fail("invalid route")
 		}
+		if rule.LLMProfile != "" && rule.Route != "llm" {
+			return fail("llm_profile requires route llm")
+		}
 		m := rule.Match
 		if len(m.WakeWords) == 0 && len(m.ContainsAny) == 0 && len(m.ContainsAllGroups) == 0 && len(m.StartsWithAny) == 0 && m.Regex == "" {
 			return fail("at least one positive condition is required")
 		}
-		r := compiledRule{name: rule.Name, route: rule.Route}
+		r := compiledRule{name: rule.Name, route: rule.Route, llmProfile: rule.LLMProfile}
 		for _, word := range m.WakeWords {
 			if strings.TrimSpace(word) == "" {
 				return fail("wake_words has an empty ID")
@@ -329,7 +337,7 @@ func (p *RoutingPolicy) match(text, wakewordTag string) (RouteDecision, bool) {
 		if r.regex != nil && !r.regex.MatchString(text) {
 			continue
 		}
-		return RouteDecision{Route: r.route, Rule: r.name, Source: "rule"}, true
+		return RouteDecision{Route: r.route, Rule: r.name, Source: "rule", LLMProfile: r.llmProfile}, true
 	}
 	return RouteDecision{}, false
 }

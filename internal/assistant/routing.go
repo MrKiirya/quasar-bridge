@@ -44,6 +44,7 @@ func routingDefinitions() []llm.Tool {
 	}}
 	rule := map[string]any{"type": "object", "additionalProperties": false, "required": []string{"name", "route", "match"}, "properties": map[string]any{
 		"name": map[string]string{"type": "string"}, "route": map[string]any{"type": "string", "enum": []string{"yandex", "llm", "home"}}, "disabled": map[string]string{"type": "boolean"}, "match": match,
+		"llm_profile": map[string]string{"type": "string", "description": "Имя модели из llm_profiles, только для route=llm. При замене правила сохраняй прежнее значение."},
 	}}
 	revision := map[string]string{"type": "string", "description": "saved_revision последнего get_quasar_bridge_routing; при конфликте перечитай правила"}
 	return []llm.Tool{

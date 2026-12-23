@@ -995,6 +995,9 @@ components:
           description: Имя совпавшего правила; опускается, если пусто.
         source:
           type: string
+        llm_profile:
+          type: string
+          description: Имя дополнительной модели из llm_profiles; опускается для основной.
       required:
       - route
       - source
@@ -1334,6 +1337,9 @@ components:
           - home
         disabled:
           type: boolean
+        llm_profile:
+          type: string
+          description: Имя дополнительной модели из llm_profiles, только для route=llm.
         match:
           $ref: '#/components/schemas/RoutingMatch'
       required:

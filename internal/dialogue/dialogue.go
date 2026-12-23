@@ -46,6 +46,7 @@ func SpeakerKey(ctx context.Context) string { return key(ctx) }
 type turn struct {
 	user, answer      string
 	route             string
+	profile           string
 	private           bool
 	homeQuestionUntil time.Time
 }
@@ -64,6 +65,8 @@ type Snapshot struct {
 	Messages       []llm.Message
 	PrivateHistory bool
 	Route          string
+	// LLMProfile is the model that gave the last answer; empty for the default.
+	LLMProfile string
 }
 type Ticket struct {
 	key        string
@@ -94,6 +97,7 @@ func snapshot(e *entry) Snapshot {
 			v.Messages = append(v.Messages, llm.Message{Role: "user", Content: t.user}, llm.Message{Role: "assistant", Content: t.answer})
 			v.PrivateHistory = v.PrivateHistory || t.private
 			v.Route = t.route
+			v.LLMProfile = t.profile
 		}
 	}
 	if len(v.Messages) > 0 && v.Route == "" {
@@ -171,11 +175,21 @@ func (s *Store) Begin(ctx context.Context) (Snapshot, Ticket) {
 	return snapshot(e), Ticket{key: k, generation: e.generation, replay: replay}
 }
 func (s *Store) Commit(ctx context.Context, ticket Ticket, user, answer string, private bool) bool {
-	return s.CommitRoute(ctx, ticket, "llm", user, answer, private)
+	return s.CommitProfile(ctx, ticket, "", user, answer, private)
+}
+
+// CommitProfile also keeps the LLM profile that answers the next elliptical reply.
+func (s *Store) CommitProfile(ctx context.Context, ticket Ticket, profile, user, answer string, private bool) bool {
+	return s.commit(ctx, ticket, turn{user: user, answer: answer, route: "llm", profile: profile, private: private})
 }
 
 // CommitRoute keeps the handler that owns the next elliptical reply with its history.
 func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, answer string, private bool) bool {
+	return s.commit(ctx, ticket, turn{user: user, answer: answer, route: route, private: private})
+}
+
+func (s *Store) commit(ctx context.Context, ticket Ticket, completed turn) bool {
+	user, answer := completed.user, completed.answer
 	if s == nil || !s.cfg.Enabled {
 		return ctx.Err() == nil
 	}
@@ -197,8 +211,7 @@ func (s *Store) CommitRoute(ctx context.Context, ticket Ticket, route, user, ans
 		e.turns = nil
 		return true
 	}
-	completed := turn{user: user, answer: answer, route: route, private: private}
-	if route == "home" {
+	if completed.route == "home" {
 		reply := strings.TrimSpace(answer)
 		if strings.HasSuffix(reply, "?") || strings.HasPrefix(strings.ToLower(reply), "уточните") {
 			completed.homeQuestionUntil = e.at.Add(45 * time.Second)

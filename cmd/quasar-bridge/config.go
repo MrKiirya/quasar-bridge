@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net"
 	"net/netip"
 	"net/url"
@@ -30,6 +31,18 @@ type diagnosticsConfig struct {
 	Port          int  `json:"port"`
 }
 
+// llmProfileConfig is an additional Chat Completions model selected by
+// routing rules. The token comes from the environment, never from this file.
+type llmProfileConfig struct {
+	BaseURL        string         `json:"base_url"`
+	Model          string         `json:"model"`
+	APIKeyEnv      string         `json:"api_key_env,omitempty"`
+	SystemPrompt   string         `json:"system_prompt,omitempty"`
+	ChatParameters map[string]any `json:"chat_parameters,omitempty"`
+}
+
+type llmProfiles map[string]llmProfileConfig
+
 type config struct {
 	AirPlay            airPlayConfig        `json:"airplay"`
 	Diagnostics        diagnosticsConfig    `json:"diagnostics"`
@@ -53,6 +66,7 @@ type config struct {
 	LLMHostedTools     []string             `json:"llm_hosted_tools"`
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
+	LLMProfiles        llmProfiles          `json:"llm_profiles,omitempty"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	HomeWarmArea       string               `json:"home_warm_area"`
 	ListenAfterReply   bool                 `json:"listen_after_reply"`
@@ -237,6 +251,19 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	}
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {
 		return cfg, err
+	}
+	for name, profile := range cfg.LLMProfiles {
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(profile.Model) == "" || !validEndpoint(profile.BaseURL, "http", "https") {
+			return cfg, fmt.Errorf("llm_profiles %q requires a name, base_url and model", name)
+		}
+		if err := llm.ValidateChatParameters(profile.ChatParameters); err != nil {
+			return cfg, fmt.Errorf("llm_profiles %q: %w", name, err)
+		}
+	}
+	for _, rule := range cfg.Routing.Rules {
+		if _, ok := cfg.LLMProfiles[rule.LLMProfile]; rule.LLMProfile != "" && !ok {
+			return cfg, fmt.Errorf("routing rule %q uses unknown llm_profile %q", rule.Name, rule.LLMProfile)
+		}
 	}
 	return cfg, nil
 }

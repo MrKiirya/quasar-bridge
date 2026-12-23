@@ -6,9 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
+	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/chatgpt"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
@@ -26,6 +29,21 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
 		c.APIKey = ""
 	}
 	return c
+}
+
+func newLLMProfiles(cfg config) map[string]bridge.LLMProfile {
+	profiles := make(map[string]bridge.LLMProfile, len(cfg.LLMProfiles))
+	for name, p := range cfg.LLMProfiles {
+		client := &llm.Client{BaseURL: p.BaseURL, Model: p.Model, API: "chat_completions", ChatParameters: p.ChatParameters}
+		if p.APIKeyEnv != "" {
+			client.APIKey = os.Getenv(p.APIKeyEnv)
+			if client.APIKey == "" {
+				slog.Warn("llm_profile_key_missing", "profile", name, "environment", p.APIKeyEnv)
+			}
+		}
+		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt}
+	}
+	return profiles
 }
 
 func runChatGPTAuth(ctx context.Context, action, path, address string, out io.Writer) error {
