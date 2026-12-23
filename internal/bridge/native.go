@@ -708,7 +708,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 		if n.resolver != nil && strings.TrimSpace(text) != "" {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
-				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source)
+				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "llm_profile", decision.LLMProfile)
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true

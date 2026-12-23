@@ -7,6 +7,7 @@
 | --- | --- | --- |
 | Перекраска анимации кольца по маршруту (`route_indicator`), режимы sysfs и framebuffer | [#3](https://github.com/MrKiirya/quasar-bridge/issues/3) | не предлагалось |
 | Разговор с нейросетью без повторного обращения (`llm_conversation`) | [#7](https://github.com/MrKiirya/quasar-bridge/issues/7) | не предлагалось |
+| Дополнительная модель по фразе (`llm_profiles`, `llm_profile` в правиле) | форк | не предлагалось |
 | Версия сборки `<версия upstream>+mrkiirya.<N>`, N — номер запуска Actions; самообновление upstream такую версию не трогает | форк | — |
 
 Снято при переходе на v0.8.0: системные промпты из файлов (в upstream — `llm_system_prompt`) и маршрут по слову

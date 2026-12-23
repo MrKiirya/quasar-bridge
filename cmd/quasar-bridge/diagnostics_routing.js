@@ -209,7 +209,9 @@ function readRuleDraft() {
   if (!Object.keys(match).some(key => key !== "contains_none")) {
     throw new Error("Добавьте фразу, начало фразы, группу, слово активации или регулярное выражение.");
   }
-  return { name, route: byId("rule-route").value, disabled: !byId("rule-enabled").checked, match };
+  const draft = { name, route: byId("rule-route").value, disabled: !byId("rule-enabled").checked, match };
+  if (original?.llm_profile && draft.route === "llm") draft.llm_profile = original.llm_profile;
+  return draft;
 }
 
 function resetRulePreview() {

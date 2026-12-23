@@ -9,6 +9,7 @@ import (
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
 	"github.com/skrashevich/quasar-bridge/internal/indicator"
+	"github.com/skrashevich/quasar-bridge/internal/llm"
 )
 
 func TestReadConfigLLMAPISettings(t *testing.T) {
@@ -103,6 +104,29 @@ func TestReadConfigAcceptsListenAfterReply(t *testing.T) {
 				t.Fatalf("listen_after_reply=%v, want %v", cfg.ListenAfterReply, tc.want)
 			}
 		})
+	}
+}
+func TestReadConfigLLMProfiles(t *testing.T) {
+	const rule = `"routing":{"rules":[{"name":"opus","route":"llm","llm_profile":"opus","match":{"contains_any":["опус"]}}]}`
+	t.Setenv("TEST_OPUS_KEY", "test-token")
+	cfg, err := readConfig(configFile(t, `{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1:8787/v1","model":"opus","api_key_env":"TEST_OPUS_KEY","system_prompt":"умный"}},`+rule+`}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile := newLLMProfiles(cfg)["opus"]
+	client, ok := profile.LLM.(*llm.Client)
+	if !ok || client.BaseURL != "http://192.0.2.1:8787/v1" || client.Model != "opus" || client.APIKey != "test-token" || profile.SystemPrompt != "умный" {
+		t.Fatalf("unexpected profile: ok=%v prompt=%q", ok, profile.SystemPrompt)
+	}
+	for _, body := range []string{
+		`{` + rule + `}`,
+		`{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1"}}}`,
+		`{"llm_profiles":{"opus":{"base_url":"ftp://192.0.2.1/v1","model":"opus"}}}`,
+		`{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1","model":"opus","chat_parameters":{"model":"other"}}}}`,
+	} {
+		if _, err := readConfig(configFile(t, body)); err == nil {
+			t.Errorf("accepted %s", body)
+		}
 	}
 }
 func TestReadConfigLLMConversationNeedsListenAfterReply(t *testing.T) {
