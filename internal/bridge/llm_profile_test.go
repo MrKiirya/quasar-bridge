@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/coder/websocket"
@@ -222,5 +224,92 @@ func TestNativeReportsFallbackModel(t *testing.T) {
 		case <-time.After(2 * time.Second):
 			t.Fatalf("no %q", want)
 		}
+	}
+}
+
+func TestSupersededRequestDoesNotReportLLM(t *testing.T) {
+	decide := make(chan struct{})
+	var once sync.Once
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	started := make(chan struct{})
+	e := &Engine{LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+		once.Do(func() { close(started) })
+		<-decide
+		return `{"route":"llm"}`, nil
+	})}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := soundSession(t, e)
+	reported := make(chan string, 2)
+	n.OnLLM = func(id, _ string) { reported <- id }
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("classifier was not asked")
+	}
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("second")); err != nil {
+		t.Fatal(err)
+	}
+	close(decide)
+	timeout := time.After(500 * time.Millisecond)
+	var got []string
+	for {
+		select {
+		case id := <-reported:
+			got = append(got, id)
+			continue
+		case <-timeout:
+		}
+		break
+	}
+	if len(got) != 1 || got[0] != "second" {
+		t.Fatalf("reported %v, want only the newest request", got)
+	}
+}
+
+func TestHungModelsStillAnswerWithinTheRequest(t *testing.T) {
+	hang := completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
+		<-ctx.Done()
+		return "", ctx.Err()
+	})
+	for _, hungDefault := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			e := &Engine{
+				LLM:         completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Ответ.", nil }),
+				LLMProfiles: map[string]LLMProfile{"opus": {LLM: hang}},
+			}
+			if hungDefault {
+				e.LLM = hang
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+			defer cancel()
+			r, err := e.ResolveDecision(ctx, "вопрос", RouteDecision{Route: "llm", LLMProfile: "opus"})
+			if ctx.Err() != nil {
+				t.Fatalf("hung default %v: no time left to answer", hungDefault)
+			}
+			if hungDefault != (err != nil) || (!hungDefault && r.Answer != "Ответ.") || errors.Is(err, context.Canceled) {
+				t.Errorf("hung default %v: %+v, err=%v", hungDefault, r, err)
+			}
+		})
+	}
+}
+
+func TestFallbackNoticeKeepsSpeechMarkup(t *testing.T) {
+	e := &Engine{
+		LLM:           completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return `<speaker voice="zahar">Ответ.`, nil }),
+		StripPrefixes: []string{"спроси у опуса"}, TTSMarkup: true,
+		LLMProfiles: map[string]LLMProfile{"opus": {
+			LLM:            completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "", errors.New("LLM returned HTTP 503") }),
+			FallbackNotice: "Опус недоступен.",
+		}},
+	}
+	r, err := e.ResolveDecision(t.Context(), "спроси у опуса про луну", RouteDecision{Route: "llm", LLMProfile: "opus"})
+	if err != nil || r.Answer != "Опус недоступен. Ответ." || r.speech != `Опус недоступен. <speaker voice="zahar">Ответ.` {
+		t.Fatalf("%+v, err=%v", r, err)
 	}
 }

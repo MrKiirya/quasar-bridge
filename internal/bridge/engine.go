@@ -44,6 +44,13 @@ type LLMProfile struct {
 	FallbackNotice string // Spoken before the default model's answer to a question addressed to a model.
 }
 
+// A hung profile must leave the default model time to answer within the
+// request's own deadline, and a hung default model time to say that it failed.
+const (
+	llmProfileTimeout = 45 * time.Second
+	llmFailureReserve = 5 * time.Second
+)
+
 type llmFallbackKey struct{}
 
 // withLLMFallback registers a callback for the moment the default model takes
@@ -249,6 +256,17 @@ func (e *Engine) answerProfile(ctx context.Context, text, profile string) (Resol
 	}
 	return r, nil
 }
+
+// modelContext bounds only the model call: the dialogue still needs a live context after it.
+func modelContext(ctx context.Context, profile string) (context.Context, context.CancelFunc) {
+	if profile != "" {
+		return context.WithTimeout(ctx, llmProfileTimeout)
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		return context.WithDeadline(ctx, deadline.Add(-llmFailureReserve))
+	}
+	return ctx, func() {}
+}
 func (e *Engine) answer(ctx context.Context, text, profile string) (Resolution, error) {
 	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {
 		text = webaddress.Normalize(text)
@@ -280,14 +298,16 @@ func (e *Engine) answer(ctx context.Context, text, profile string) (Resolution, 
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
 	private := snapshot.PrivateHistory
+	call, cancel := modelContext(ctx, profile)
+	defer cancel()
 	var answer string
 	var err error
 	if contextual, ok := answerer.(interface {
 		CompleteDialogue(context.Context, []llm.Message, bool) (string, bool, error)
 	}); ok {
-		answer, private, err = contextual.CompleteDialogue(ctx, messages, private)
+		answer, private, err = contextual.CompleteDialogue(call, messages, private)
 	} else {
-		answer, err = answerer.Complete(ctx, messages, false)
+		answer, err = answerer.Complete(call, messages, false)
 	}
 	if !e.dialogue().Current(ctx, ticket) {
 		return r, context.Canceled

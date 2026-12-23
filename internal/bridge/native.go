@@ -716,7 +716,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 				onLLM := func(profile string) {
 					n.mu.Lock()
 					defer n.mu.Unlock()
-					if n.OnLLM != nil && !p.canceled {
+					if n.OnLLM != nil && !p.canceled && n.listenTurn == p {
 						n.OnLLM(p.id, profile)
 					}
 				}
