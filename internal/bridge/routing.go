@@ -74,6 +74,14 @@ func stationWakewordTag(word string) string {
 	return uuid.NewSHA1(stationWakewordNamespace, []byte(word)).String()
 }
 
+// isStationWakewordTag tells a custom wake word from the activation ID that the
+// firmware may put into any voice request, including automatic listening.
+// station-wakeword tags are UUIDv5.
+func isStationWakewordTag(id string) bool {
+	parsed, err := uuid.Parse(id)
+	return err == nil && parsed.Version() == 5
+}
+
 // RoutingPolicy owns normalized copies. Once compiled it is immutable and safe
 // to share across requests and existing WebSocket sessions.
 type RoutingPolicy struct {
