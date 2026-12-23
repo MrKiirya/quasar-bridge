@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -146,5 +147,80 @@ func TestLLMProfileRequiresLLMRouteAndBackend(t *testing.T) {
 	e := &Engine{LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { calls++; return "Ответ.", nil })}
 	if _, err := e.ResolveDecision(t.Context(), "вопрос", RouteDecision{Route: "llm", LLMProfile: "opus"}); err == nil || calls != 0 {
 		t.Fatalf("missing profile: err=%v, default model calls=%d", err, calls)
+	}
+}
+
+func TestFailedLLMProfileFallsBackToDefaultModel(t *testing.T) {
+	opusErr, defaultErr := errors.New("LLM returned HTTP 503"), error(nil)
+	var system, question string
+	var opusCalls, defaultCalls, notified int
+	e := &Engine{
+		LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+			defaultCalls++
+			system, question = m[0].Content, m[len(m)-1].Content
+			return "Ответ.", defaultErr
+		}),
+		SystemPrompt: "основной", StripPrefixes: []string{"спроси у опуса"},
+		LLMProfiles: map[string]LLMProfile{"opus": {
+			LLM:          completionFunc(func(context.Context, []llm.Message, bool) (string, error) { opusCalls++; return "", opusErr }),
+			SystemPrompt: "умный", FallbackNotice: "Опус сейчас недоступен.",
+		}},
+	}
+	opus := RouteDecision{Route: "llm", LLMProfile: "opus"}
+	ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func() { notified++ })
+	for _, tc := range []struct{ text, question, answer string }{
+		{"спроси у опуса, почему небо голубое", "почему небо голубое", "Опус сейчас недоступен. Ответ."},
+		{"сравни варианты", "сравни варианты", "Ответ."},
+	} {
+		r, err := e.ResolveDecision(ctx, tc.text, opus)
+		if err != nil || r.Route != "llm" || r.Answer != tc.answer || system != "основной" || question != tc.question {
+			t.Errorf("%q: %+v, err=%v, system %q, question %q", tc.text, r, err, system, question)
+		}
+	}
+	if opusCalls != 2 || defaultCalls != 2 || notified != 2 {
+		t.Fatalf("opus %d, default %d, notified %d", opusCalls, defaultCalls, notified)
+	}
+	if got := e.Decide(ctx, "а на закате"); got.Route != "llm" || got.LLMProfile != "" {
+		t.Errorf("follow-up went to %+v", got)
+	}
+
+	defaultErr = errors.New("LLM returned HTTP 500")
+	if _, err := e.ResolveDecision(ctx, "спроси у опуса про луну", opus); !errors.Is(err, defaultErr) {
+		t.Errorf("both failed: err=%v", err)
+	}
+	defaultCalls, opusErr = 0, context.Canceled
+	if _, err := e.ResolveDecision(ctx, "спроси у опуса про марс", opus); !errors.Is(err, context.Canceled) || defaultCalls != 0 {
+		t.Errorf("canceled: err=%v, default calls %d", err, defaultCalls)
+	}
+}
+
+func TestNativeReportsFallbackModel(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = []RoutingRule{{Name: "opus", Route: "llm", LLMProfile: "opus", Match: RoutingMatch{Regex: "."}}}
+	e := &Engine{
+		LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Ответ.", nil }),
+		LLMProfiles: map[string]LLMProfile{"opus": {LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+			return "", errors.New("LLM returned HTTP 503")
+		})}},
+	}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := soundSession(t, e)
+	events := make(chan string, 3)
+	n.OnLLM = func(_, profile string) { events <- "llm " + profile }
+	n.OnRoute = func(_, route string) { events <- "route " + route }
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"llm opus", "llm ", "route llm"} {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no %q", want)
+		}
 	}
 }

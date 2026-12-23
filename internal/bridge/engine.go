@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/skrashevich/quasar-bridge/internal/configvoice"
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,11 +36,22 @@ type MusicStarter interface {
 }
 
 // LLMProfile is an additional model that a routing rule can select. It answers
-// on its own: the bridge's tools stay with the default model.
+// on its own: the bridge's tools stay with the default model. When it fails, the
+// default model answers instead.
 type LLMProfile struct {
-	LLM          Completer
-	SystemPrompt string // Empty keeps Engine.SystemPrompt.
+	LLM            Completer
+	SystemPrompt   string // Empty keeps Engine.SystemPrompt.
+	FallbackNotice string // Spoken before the default model's answer to a question addressed to a model.
 }
+
+type llmFallbackKey struct{}
+
+// withLLMFallback registers a callback for the moment the default model takes
+// over from a failed profile.
+func withLLMFallback(ctx context.Context, notify func()) context.Context {
+	return context.WithValue(ctx, llmFallbackKey{}, notify)
+}
+
 type Engine struct {
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
@@ -205,13 +217,37 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		result.Answer = answer
 		return result, err
 	case "llm":
-		return e.answer(ctx, text, decision.LLMProfile)
+		return e.answerProfile(ctx, text, decision.LLMProfile)
 	default:
 		return Resolution{Route: "yandex"}, nil
 	}
 }
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
 	return e.answer(ctx, text, "")
+}
+
+// answerProfile asks the default model when the selected profile fails. The turn
+// is then kept for the default model, so a follow-up does not fail again.
+func (e *Engine) answerProfile(ctx context.Context, text, profile string) (Resolution, error) {
+	r, err := e.answer(ctx, text, profile)
+	selected := e.LLMProfiles[profile]
+	if err == nil || selected.LLM == nil || (e.LLM == nil && e.Assistant == nil) || ctx.Err() != nil || errors.Is(err, context.Canceled) {
+		return r, err
+	}
+	slog.Warn("llm_profile_fallback", "profile", profile, "error", err)
+	if notify, ok := ctx.Value(llmFallbackKey{}).(func()); ok {
+		notify()
+	}
+	r, err = e.answer(ctx, text, "")
+	notice := strings.TrimSpace(selected.FallbackNotice)
+	if err != nil || notice == "" || e.stripModelPrefix(text) == text {
+		return r, err
+	}
+	r.Answer = notice + " " + r.Answer
+	if r.speech != "" {
+		r.speech = notice + " " + r.speech
+	}
+	return r, nil
 }
 func (e *Engine) answer(ctx context.Context, text, profile string) (Resolution, error) {
 	if strings.Contains(strings.ToLower(text), "сайт") || webaddress.MusicRequest(text) {

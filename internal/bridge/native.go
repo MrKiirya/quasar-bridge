@@ -116,7 +116,8 @@ type Native struct {
 	ProgressAfter    time.Duration
 	ProgressInterval time.Duration
 	// OnLLM is told that an LLM will answer as soon as it is chosen, before OnRoute.
-	// The profile is empty for the default model.
+	// The profile is empty for the default model. A second call follows when the
+	// default model takes over from a failed profile.
 	OnLLM func(id, profile string)
 	// KeepConversation keeps the LLM route for a voice request that the speaker
 	// opens on its own right after a fully played LLM answer (listen_after_reply).
@@ -712,17 +713,22 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "llm_profile", decision.LLMProfile)
-				n.mu.Lock()
-				if n.OnLLM != nil && decision.Route == "llm" && !p.canceled {
-					n.OnLLM(p.id, decision.LLMProfile)
+				onLLM := func(profile string) {
+					n.mu.Lock()
+					defer n.mu.Unlock()
+					if n.OnLLM != nil && !p.canceled {
+						n.OnLLM(p.id, profile)
+					}
 				}
-				n.mu.Unlock()
+				if decision.Route == "llm" {
+					onLLM(decision.LLMProfile)
+				}
 				stop := func() {}
 				if decision.Route != "yandex" && n.ProgressAfter > 0 {
 					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
-				result, err = routed.ResolveDecision(p.ctx, text, decision)
+				result, err = routed.ResolveDecision(withLLMFallback(p.ctx, func() { onLLM("") }), text, decision)
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)
