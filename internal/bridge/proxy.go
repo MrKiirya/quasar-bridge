@@ -22,6 +22,8 @@ type Proxy struct {
 	OnRoute func(id, route string)
 	// OnStart is told when a native request begins, before its route is known.
 	OnStart func(id string)
+	// OnProfile is told the additional LLM of a request while its answer is still awaited.
+	OnProfile func(id, profile string)
 }
 
 type Sender func(context.Context, websocket.MessageType, []byte) error
@@ -95,6 +97,7 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if n, ok := session.(*Native); ok {
 			n.OnRoute = routeHook(trace, p.OnRoute)
 			n.OnStart = p.OnStart
+			n.OnProfile = p.OnProfile
 		}
 	}
 	if p.Subscriptions != nil {

@@ -51,6 +51,7 @@ func breathe(zone int, elapsed time.Duration) float64 {
 type Config struct {
 	Enabled bool `json:"enabled"`
 	// Colors maps a route to #rrggbb; an empty or missing color leaves the firmware's own colors.
+	// "llm:<profile>" colors one of llm_profiles; without it the profile keeps the llm color.
 	Colors map[string]string `json:"colors"`
 	// IdleMS ends recoloring once the firmware has kept the ring dark this long.
 	IdleMS int `json:"idle_ms"`
@@ -60,6 +61,19 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{Colors: map[string]string{"llm": "#ff5000", "home": "#18bcf2", "music": "#00c8b4"}, IdleMS: 600, MaxMS: 60000}
+}
+
+const profilePrefix = "llm:"
+
+// Profiles lists the LLM profiles that have their own color.
+func (c Config) Profiles() []string {
+	var names []string
+	for route := range c.Colors {
+		if name, ok := strings.CutPrefix(route, profilePrefix); ok {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 var hexColor = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
@@ -72,6 +86,9 @@ func (c Config) Validate() error {
 		switch route {
 		case "yandex", "llm", "home", "music", "playback":
 		default:
+			if len(route) > len(profilePrefix) && strings.HasPrefix(route, profilePrefix) {
+				break
+			}
 			return errors.New("invalid route_indicator route " + strconv.Quote(route))
 		}
 		if color != "" && !hexColor.MatchString(color) {
@@ -136,6 +153,9 @@ type Ring struct {
 	done   chan struct{}
 	exited chan struct{}
 	once   sync.Once
+
+	// profile is the color key of the LLM profile that answers request profileID; guarded by mu.
+	profile, profileID string
 }
 
 var redRing = regexp.MustCompile(`^(.+):red:ring([0-9]+)$`)
@@ -376,17 +396,35 @@ func (r *Ring) Zones() int {
 }
 
 // Route matches bridge.Native.OnRoute, which runs under the session lock: it only records the route.
-func (r *Ring) Route(_, route string) {
+func (r *Ring) Route(id, route string) {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
+	if route == "llm" && r.profile != "" && id == r.profileID {
+		route = r.profile
+	}
 	r.route = route
 	r.mu.Unlock()
 	select {
 	case r.signal <- struct{}{}:
 	default:
 	}
+}
+
+// Profile matches bridge.Native.OnProfile: the ring takes the profile's color while its answer is awaited.
+func (r *Ring) Profile(id, profile string) {
+	if r == nil {
+		return
+	}
+	key := profilePrefix + profile
+	if _, ok := r.colors[key]; !ok {
+		return
+	}
+	r.mu.Lock()
+	r.profile, r.profileID = key, id
+	r.mu.Unlock()
+	r.Route(id, "llm")
 }
 
 // Start matches bridge.Native.OnStart: a new request hands the ring back until its own route is known.

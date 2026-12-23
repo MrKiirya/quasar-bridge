@@ -3,6 +3,9 @@ package bridge
 import (
 	"context"
 	"testing"
+	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/skrashevich/quasar-bridge/internal/dialogue"
 	"github.com/skrashevich/quasar-bridge/internal/llm"
@@ -52,6 +55,43 @@ func TestLLMProfileOwnsItsConversation(t *testing.T) {
 		}
 		if model != tc.model || system != tc.system || question != tc.question {
 			t.Errorf("%q: model %q, system %q, question %q", tc.text, model, system, question)
+		}
+	}
+}
+
+func TestNativeReportsProfileBeforeItsAnswer(t *testing.T) {
+	answer := make(chan struct{})
+	cfg := DefaultRoutingConfig()
+	cfg.DefaultRoute = "llm"
+	cfg.Rules = []RoutingRule{{Name: "opus", Route: "llm", LLMProfile: "opus", Match: RoutingMatch{Regex: "."}}}
+	e := &Engine{LLMProfiles: map[string]LLMProfile{"opus": {LLM: completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) {
+		select {
+		case <-answer:
+		case <-ctx.Done():
+		}
+		return "Ответ.", ctx.Err()
+	})}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	n, _, _ := soundSession(t, e)
+	events := make(chan string, 2)
+	n.OnProfile = func(id, profile string) { events <- "profile " + id + " " + profile }
+	n.OnRoute = func(id, route string) { events <- "route " + id + " " + route }
+	if err := n.Client(t.Context(), websocket.MessageBinary, voiceRequest("first")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"profile first opus", "route first llm"} {
+		select {
+		case got := <-events:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no %q", want)
+		}
+		if want == "profile first opus" {
+			close(answer)
 		}
 	}
 }

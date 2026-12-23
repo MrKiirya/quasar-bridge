@@ -113,6 +113,9 @@ func TestReadConfigLLMProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := readConfig(configFile(t, `{"llm_profiles":{"opus":{"base_url":"http://192.0.2.1/v1","model":"opus"}},"route_indicator":{"colors":{"llm:opus":"#ff0080"}}}`)); err != nil {
+		t.Fatalf("profile color: %v", err)
+	}
 	profile := newLLMProfiles(cfg)["opus"]
 	client, ok := profile.LLM.(*llm.Client)
 	if !ok || client.BaseURL != "http://192.0.2.1:8787/v1" || client.Model != "opus" || client.APIKey != "test-token" || profile.SystemPrompt != "умный" {
@@ -311,6 +314,8 @@ func TestRouteIndicatorConfig(t *testing.T) {
 	for _, body := range []string{
 		`{"route_indicator":{"colors":{"llm":"red"}}}`,
 		`{"route_indicator":{"colors":{"classify":"#ffffff"}}}`,
+		`{"route_indicator":{"colors":{"llm:":"#ffffff"}}}`,
+		`{"route_indicator":{"colors":{"llm:opus":"#ff0080"}}}`,
 		`{"route_indicator":{"idle_ms":10}}`,
 		`{"route_indicator":{"duration_ms":4000}}`,
 	} {
