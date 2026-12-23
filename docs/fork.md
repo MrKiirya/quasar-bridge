@@ -34,7 +34,7 @@ station-wakeword с меткой (его маршрут выбирают пра�
 {
   "llm_profiles": {
     "opus": {
-      "base_url": "http://192.168.1.10:8787/v1",
+      "base_url": "http://relay.example:8787/v1",
       "model": "opus",
       "api_key_env": "OPUS_API_KEY",
       "system_prompt": "Ты голосовой помощник…"
