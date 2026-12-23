@@ -378,7 +378,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
 	defer cancel()
-	messages := []llm.Message{{Role: "system", Content: p.classifier.Prompt}}
+	messages := []llm.Message{{Role: "system", Content: p.classifier.prompt()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	answer, err := e.LLM.Complete(classCtx, messages, true)
@@ -386,10 +386,15 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 		return failed
 	}
 	var choice struct {
-		Route string `json:"route"`
+		Route      string `json:"route"`
+		LLMProfile string `json:"llm_profile"`
 	}
 	if json.Unmarshal([]byte(answer), &choice) != nil || !directRoute(choice.Route) {
 		return failed
 	}
-	return RouteDecision{Route: choice.Route, Source: "classifier"}
+	decision = RouteDecision{Route: choice.Route, Source: "classifier"}
+	if _, ok := p.classifier.LLMProfiles[choice.LLMProfile]; ok && choice.Route == "llm" {
+		decision.LLMProfile = choice.LLMProfile
+	}
+	return decision
 }
