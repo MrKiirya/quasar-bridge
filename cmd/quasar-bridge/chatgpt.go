@@ -41,7 +41,7 @@ func newLLMProfiles(cfg config) map[string]bridge.LLMProfile {
 				slog.Warn("llm_profile_key_missing", "profile", name, "environment", p.APIKeyEnv)
 			}
 		}
-		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt}
+		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt, FallbackNotice: p.FallbackNotice}
 	}
 	return profiles
 }

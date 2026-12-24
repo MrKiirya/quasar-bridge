@@ -38,6 +38,7 @@ type llmProfileConfig struct {
 	Model          string         `json:"model"`
 	APIKeyEnv      string         `json:"api_key_env,omitempty"`
 	SystemPrompt   string         `json:"system_prompt,omitempty"`
+	FallbackNotice string         `json:"fallback_notice,omitempty"`
 	ChatParameters map[string]any `json:"chat_parameters,omitempty"`
 }
 
