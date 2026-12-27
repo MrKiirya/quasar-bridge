@@ -49,6 +49,9 @@ func registerDiagnosticsAPI(mux *http.ServeMux, control diagnosticControl) {
 	register := func(pattern string, handler http.HandlerFunc) {
 		mux.HandleFunc(pattern, diagnosticsAccess(control.Network, handler))
 	}
+	if control.Configuration != nil {
+		control.Configuration.registerLLM(register)
+	}
 	if control.ChatGPT != nil {
 		control.ChatGPT.register(mux, register, control.Configuration)
 	}

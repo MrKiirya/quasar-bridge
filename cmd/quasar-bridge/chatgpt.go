@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
@@ -32,15 +31,16 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
 }
 
 func newLLMProfiles(cfg config) map[string]bridge.LLMProfile {
+	return profilesForFile(cfg, "")
+}
+
+func profilesForFile(cfg config, path string) map[string]bridge.LLMProfile {
 	profiles := make(map[string]bridge.LLMProfile, len(cfg.LLMProfiles))
 	for name, p := range cfg.LLMProfiles {
 		conn := cfg.profileConnection(p)
-		var key string
-		if conn.APIKeyEnv != "" {
-			key = os.Getenv(conn.APIKeyEnv)
-			if key == "" {
-				slog.Warn("llm_profile_key_missing", "profile", name, "environment", conn.APIKeyEnv)
-			}
+		key := providerKey(path, p.Connection, conn)
+		if conn.APIKeyEnv != "" && key == "" {
+			slog.Warn("llm_profile_key_missing", "profile", name, "environment", conn.APIKeyEnv)
 		}
 		client := newLLMClient(config{
 			LLMAPI: conn.API, LLMBaseURL: conn.BaseURL, LLMModel: p.Model,
