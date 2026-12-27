@@ -178,9 +178,16 @@ async function checkProfiles(page) {
     }
     await submit("llm-save");
   }
+  await page.locator("#llm-classifier").selectOption("fast");
+  await page.locator("#llm-refusal").selectOption("fast");
+  await page.locator("#llm-descriptions textarea[name=smart]").fill("Сложные вопросы");
+  await submit("llm-routing");
   await page.reload();
   await page.locator("#llm-editor summary").click();
   await page.locator("#llm-profiles .actions").filter({ hasText: "smart" }).getByText("Изменить").click();
+  assert.equal(await page.locator("#llm-classifier").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-refusal").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-descriptions textarea[name=smart]").inputValue(), "Сложные вопросы");
   assert.equal(await page.locator("#llm-fallback").inputValue(), "fast");
   assert.equal(await page.locator("#llm-timeout").inputValue(), "15000");
   assert.equal(await page.locator("#llm-color").inputValue(), "#123abc");

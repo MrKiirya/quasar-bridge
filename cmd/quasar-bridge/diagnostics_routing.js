@@ -420,6 +420,45 @@ function renderProfiles() {
     profiles.append(row);
   }
   editProfile("", null);
+  renderProfileRouting(profileState.routing);
+}
+
+function showErrorProfile() {
+  byId("llm-error-label").hidden = byId("llm-error-route").value !== "llm";
+}
+
+function renderProfileRouting(routing) {
+  profileSelect("llm-classifier", routing.classifier);
+  profileSelect("llm-error-profile", routing.on_error_profile);
+  profileSelect("llm-refusal", routing.refusal);
+  byId("llm-error-route").value = routing.on_error;
+  showErrorProfile();
+  byId("llm-refusal-enabled").checked = routing.refusal_enabled;
+  byId("llm-conversation").checked = routing.conversation;
+  byId("llm-indicator").checked = routing.indicator;
+  byId("llm-descriptions").replaceChildren(...enabledProfiles().map(name => {
+    const label = element("label", "", "Задачи для «" + name + "»");
+    const field = element("textarea");
+    field.name = name;
+    field.value = routing.descriptions?.[name] || "";
+    label.append(field);
+    return label;
+  }));
+}
+
+function saveProfileRouting(event) {
+  event.preventDefault();
+  const descriptions = Object.create(null);
+  for (const field of byId("llm-descriptions").querySelectorAll("textarea")) {
+    if (field.value.trim()) descriptions[field.name] = field.value.trim();
+  }
+  const route = byId("llm-error-route").value;
+  loadProfiles("", { routing: {
+    classifier: byId("llm-classifier").value, descriptions,
+    on_error: route, on_error_profile: route === "llm" ? byId("llm-error-profile").value : "",
+    refusal: byId("llm-refusal").value, refusal_enabled: byId("llm-refusal-enabled").checked,
+    conversation: byId("llm-conversation").checked, indicator: byId("llm-indicator").checked
+  } });
 }
 
 function removeProfileItem(name, remove) {
@@ -450,6 +489,9 @@ async function loadProfiles(path = "", data = null) {
 }
 
 function setupProfiles() {
+  routeOptions(byId("llm-error-route"));
+  byId("llm-error-route").addEventListener("change", showErrorProfile);
+  byId("llm-routing").addEventListener("submit", saveProfileRouting);
   byId("rule-route").addEventListener("change", showProfileChoice);
   byId("llm-refresh").addEventListener("click", () => loadProfiles());
   byId("llm-clear").addEventListener("click", () => editProfile("", null));

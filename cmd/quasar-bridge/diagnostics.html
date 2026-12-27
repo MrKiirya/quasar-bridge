@@ -92,6 +92,21 @@
             <button type="submit" class="primary">Сохранить профиль</button>
             <button id="llm-clear" type="button">Новый профиль</button>
           </form>
+          <h3>Выбор модели</h3>
+          <form id="llm-routing">
+            <div class="rule-grid">
+              <label>Модель классификатора<select id="llm-classifier"></select></label>
+              <label>Если классификатор не ответил<select id="llm-error-route"></select></label>
+              <label id="llm-error-label">Модель при ошибке<select id="llm-error-profile"></select></label>
+              <label class="switch-label"><input type="checkbox" id="llm-refusal-enabled"> Передавать вопрос после отказа Алисы</label>
+              <label>Модель после отказа<select id="llm-refusal"></select></label>
+              <label class="switch-label"><input type="checkbox" id="llm-conversation"> Продолжать разговор с ответившей моделью</label>
+              <label class="switch-label"><input type="checkbox" id="llm-indicator"> Подсвечивать кольцо по маршруту</label>
+            </div>
+            <p class="small muted">Включите классификатор в разделе «Если правила не подошли». Опишите задачи для каждого профиля. Оставьте поле пустым, чтобы исключить профиль из автоматического выбора.</p>
+            <div class="rule-grid" id="llm-descriptions"></div>
+            <button type="submit" class="primary">Сохранить выбор модели</button>
+          </form>
         </fieldset>
       </details>
       <form id="routing-test" class="surface route-test">
