@@ -177,7 +177,7 @@ function openRule(rule) {
   byId("rule-name").readOnly = Boolean(rule);
   byId("rule-route").value = rule?.route || "llm";
   const selected = rule?.llm_profile || "";
-  const names = new Set(Object.keys(profileState?.profiles || {}));
+  const names = new Set(enabledProfiles());
   if (selected) names.add(selected);
   byId("rule-profile").replaceChildren(new Option("Основная модель", ""), ...Array.from(names, name => new Option(name, name)));
   byId("rule-profile").value = selected;
@@ -348,7 +348,22 @@ function syncEffort() {
   if (chat) byId("llm-effort").value = "";
 }
 
+function enabledProfiles() {
+  return Object.keys(profileState?.profiles || {}).filter(name => !profileState.profiles[name].disabled);
+}
+
+function profileSelect(id, value, exclude = "") {
+  const options = enabledProfiles().filter(name => name !== exclude);
+  byId(id).replaceChildren(new Option("Основная модель", ""), ...options.map(name => new Option(name, name)));
+  byId(id).value = value || "";
+}
+
 function editProfile(name, profile) {
+  profileSelect("llm-fallback", profile?.fallback_profile, name);
+  byId("llm-prefixes").value = (profile?.strip_prefixes || []).join("\n");
+  byId("llm-timeout").value = profile?.timeout_ms || "";
+  byId("llm-color").value = profileState.colors["llm:" + name] || "";
+  byId("llm-enabled").checked = !profile?.disabled;
   byId("llm-profile").value = name;
   byId("llm-profile").readOnly = Boolean(name);
   if (profile) byId("llm-connection").value = profile.connection;
@@ -400,7 +415,7 @@ function renderProfiles() {
   profiles.replaceChildren();
   for (const [name, p] of Object.entries(profileState.profiles)) {
     const row = element("div", "actions");
-    row.append(element("strong", "", name), element("span", "muted", p.legacy ? "Из файла" : p.connection + " · " + p.model));
+    row.append(element("strong", "", name), element("span", "muted", p.legacy ? "Из файла" : p.connection + " · " + p.model + (p.disabled ? " · выключен" : "")));
     if (!p.legacy) row.append(profileButton("Изменить", () => editProfile(name, p)), removeProfileItem(name, "profile"));
     profiles.append(row);
   }
@@ -457,7 +472,10 @@ function setupProfiles() {
       message("llm-status", "Такой профиль уже есть. Выберите «Изменить».", true);
       return;
     }
-    loadProfiles("", { name, profile: {
+    loadProfiles("", { name, color: byId("llm-color").value.trim(), profile: {
+      fallback_profile: byId("llm-fallback").value, disabled: !byId("llm-enabled").checked,
+      strip_prefixes: byId("llm-prefixes").value.split("\n").map(line => line.trim()).filter(Boolean),
+      timeout_ms: Number(byId("llm-timeout").value),
       connection: byId("llm-connection").value, model: byId("llm-model").value.trim(),
       reasoning_effort: byId("llm-effort").value, system_prompt: byId("llm-prompt").value,
       fallback_notice: byId("llm-notice").value

@@ -301,6 +301,11 @@ footer { display:flex; gap:12px; border-top:1px solid var(--line); padding:22px 
 .rule-off .rule-copy strong,.rule-off .rule-target { color:var(--muted); }
 #routing-options fieldset { border:0; margin:0; padding:0; max-width:480px; }
 #classifier-help { margin:10px 0 16px; }
+#llm-editor fieldset { min-width:0; }
+#llm-editor .actions { justify-content:flex-start; flex-wrap:wrap; gap:8px; margin-bottom:12px; overflow-wrap:anywhere; }
+#llm-editor .actions input { max-width:18rem; }
+#llm-editor summary { cursor:pointer; font-weight:600; }
+#llm-editor h3 { margin:20px 0 12px; }
 #rule-dialog { padding:22px 24px; border:1px solid var(--line); border-radius:12px; background:var(--surface); color:var(--ink); width:min(680px,94vw); max-height:92dvh; }
 #rule-dialog::backdrop { background:rgba(15,40,53,.55); }
 #rule-dialog .section-heading { margin-bottom:16px; }

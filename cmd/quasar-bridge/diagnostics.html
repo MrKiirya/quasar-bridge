@@ -83,6 +83,11 @@
             <label>Идентификатор модели<input id="llm-model" required></label>
             <label>Глубина рассуждения<select id="llm-effort"><option value="">По умолчанию</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
             <label>Системный промпт<textarea id="llm-prompt" placeholder="Общий промпт"></textarea></label>
+            <label>Обращения, по одному в строке<textarea id="llm-prefixes" placeholder="спроси у смарта"></textarea></label>
+            <label>Тайм-аут, мс<input id="llm-timeout" type="number" min="1" max="45000" placeholder="45000"></label>
+            <label>Резервная модель<select id="llm-fallback"></select></label>
+            <label>Цвет кольца<input id="llm-color" pattern="#[a-fA-F0-9]{6}" placeholder="#ff5000 или общий цвет"></label>
+            <label class="switch-label"><input type="checkbox" id="llm-enabled"> Профиль включён</label>
             <label>Фраза при замене модели<input id="llm-notice"></label>
             <button type="submit" class="primary">Сохранить профиль</button>
             <button id="llm-clear" type="button">Новый профиль</button>

@@ -155,6 +155,38 @@ async function checkRouting(page, output) {
   await page.getByRole("button", { name: "Изменить правило Свет в мастерской" }).waitFor({ state: "detached" });
 }
 
+async function checkProfiles(page) {
+  await page.getByRole("link", { name: "Маршрутизация", exact: true }).click();
+  await page.locator("#llm-editor summary").click();
+  const submit = async id => {
+    const saved = page.waitForResponse(r => r.url().endsWith("/api/llm") && r.request().method() === "POST");
+    await page.locator("#" + id + " button[type=submit]").click();
+    assert.equal((await saved).status(), 200);
+    await page.waitForFunction(() => !document.querySelector("#llm-fields").disabled);
+  };
+  await page.locator("#llm-name").fill("demo");
+  await submit("llm-add");
+  for (const name of ["fast", "smart"]) {
+    await page.locator("#llm-profile").fill(name);
+    await page.locator("#llm-model").fill("fixture-model");
+    await page.locator("#llm-effort").selectOption(name === "fast" ? "low" : "high");
+    if (name === "smart") {
+      await page.locator("#llm-prefixes").fill("спроси у смарта");
+      await page.locator("#llm-fallback").selectOption("fast");
+      await page.locator("#llm-timeout").fill("15000");
+      await page.locator("#llm-color").fill("#123abc");
+    }
+    await submit("llm-save");
+  }
+  await page.reload();
+  await page.locator("#llm-editor summary").click();
+  await page.locator("#llm-profiles .actions").filter({ hasText: "smart" }).getByText("Изменить").click();
+  assert.equal(await page.locator("#llm-fallback").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-timeout").inputValue(), "15000");
+  assert.equal(await page.locator("#llm-color").inputValue(), "#123abc");
+  assert.equal(await page.locator("#llm-prefixes").inputValue(), "спроси у смарта");
+}
+
 async function checkAccount(page, output) {
   await page.getByRole("link", { name: "ChatGPT", exact: true }).click();
   await page.getByText("Вход не выполнен", { exact: true }).waitFor();
@@ -446,6 +478,7 @@ async function capture(binary, output) {
     assert.ok(insideViewport, "capture would crop a chat message");
     await page.mouse.move(5, 5);
     await page.screenshot({ path: path.join(output, "web-panel-chat.png"), animations: "disabled" });
+    await checkProfiles(page);
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser?.close();
