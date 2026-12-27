@@ -87,7 +87,7 @@ func (c *configurationControl) panelState(raw []byte, cfg config) map[string]any
 	return map[string]any{"routing": routing, "colors": cfg.RouteIndicator.Colors, "revision": fmt.Sprintf("%x", revision.Sum(nil)), "connections": connections, "profiles": profiles}
 }
 
-func (c *configurationControl) registerLLM(register func(string, http.HandlerFunc)) {
+func (c *configurationControl) registerLLM(register func(string, http.HandlerFunc), account *panelChatGPT) {
 	for _, pattern := range []string{"GET /diagnostics/api/llm", "POST /diagnostics/api/llm", "POST /diagnostics/api/llm/key", "POST /diagnostics/api/llm/check"} {
 		register(pattern, func(w http.ResponseWriter, r *http.Request) {
 			var edit panelEdit
@@ -143,12 +143,21 @@ func (c *configurationControl) registerLLM(register func(string, http.HandlerFun
 				c.mu.Unlock()
 				ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 				defer cancel()
+				if conn.API == "chatgpt" && account != nil {
+					client.AccessToken = account.store.Token
+					client.HTTP = account.store.HTTP
+				}
 				models, err := client.Models(ctx)
 				if err != nil {
 					writeDiagnosticError(w, 400, "Каталог недоступен. Проверьте адрес и авторизацию.")
 					return
 				}
-				writeDiagnosticJSON(w, 200, map[string]int{"count": len(models)})
+				result := map[string]any{"count": len(models)}
+				// Third-party catalogs can echo request headers. Expose only their count.
+				if conn.API == "chatgpt" {
+					result["models"] = models
+				}
+				writeDiagnosticJSON(w, 200, result)
 				return
 			case "/diagnostics/api/llm/key":
 				if !exists || conn.API == "chatgpt" || conn.APIKeyEnv != "" {

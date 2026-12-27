@@ -72,7 +72,7 @@
           <form id="llm-add" class="rule-grid">
             <label>Имя подключения<input id="llm-name" required maxlength="128"></label>
             <label>API<select id="llm-api"><option value="chatgpt">ChatGPT · вход через панель</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></label>
-            <label id="llm-url-label" hidden>Адрес API<input type="url" id="llm-url" placeholder="https://provider.example/v1"></label>
+            <label id="llm-url-label" hidden>Адрес API<input type="url" id="llm-url" list="llm-endpoints" placeholder="https://provider.example/v1"><datalist id="llm-endpoints"><option value="https://api.openai.com/v1">OpenAI</option><option value="https://api.anthropic.com/v1">Anthropic · Chat Completions</option></datalist></label>
             <button type="submit">Добавить подключение</button>
           </form>
           <h3>Профили</h3>
@@ -80,7 +80,7 @@
           <form id="llm-save" class="rule-grid">
             <label>Имя профиля<input id="llm-profile" required maxlength="128"></label>
             <label>Подключение<select id="llm-connection" required></select></label>
-            <label>Идентификатор модели<input id="llm-model" required></label>
+            <label>Идентификатор модели<input id="llm-model" required list="llm-catalog"><datalist id="llm-catalog"></datalist></label>
             <label>Глубина рассуждения<select id="llm-effort"><option value="">По умолчанию</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
             <label>Системный промпт<textarea id="llm-prompt" placeholder="Общий промпт"></textarea></label>
             <label>Обращения, по одному в строке<textarea id="llm-prefixes" placeholder="спроси у смарта"></textarea></label>

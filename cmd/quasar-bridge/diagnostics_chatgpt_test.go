@@ -315,3 +315,31 @@ func TestPanelChatGPTInstallerModel(t *testing.T) {
 		t.Fatal("saved and active model diverged")
 	}
 }
+
+func TestProfileSubscriptionCatalogWithoutMainChatGPT(t *testing.T) {
+	t.Setenv("QUASAR_LLM_CHATGPT_AUTH_FILE", filepath.Join(t.TempDir(), "empty.json"))
+	c := configurationFixture(t, `{"llm_model":"main","llm_connections":{"account":{"api":"chatgpt"}}}`)
+	store := chatgpt.Store{Path: filepath.Join(t.TempDir(), "fixture.json")}
+	if err := os.WriteFile(store.Path, []byte(subscriptionFixture), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store.HTTP = &http.Client{Transport: chatGPTTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() != "https://api.openai.com/v1/models" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer subscription-fixture" {
+			t.Fatal("unexpected subscription request")
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"demo","visibility":"list"},{"slug":"private","visibility":"hide"}]}`))}, nil
+	})}
+	mux := http.NewServeMux()
+	registerDiagnosticsAPI(mux, diagnosticControl{Configuration: c, ChatGPT: &panelChatGPT{store: store}})
+	state := diagnosticAPIRequest(mux, "GET", "llm", "", "")
+	var view struct {
+		Revision string `json:"revision"`
+	}
+	if err := json.Unmarshal(state.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	w := diagnosticAPIRequest(mux, "POST", "llm/check", `{"name":"account","revision":"`+view.Revision+`"}`, "application/json")
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"id":"demo"`) || strings.Contains(w.Body.String(), "private") || strings.Contains(w.Body.String(), "subscription-fixture") {
+		t.Fatal("wrong catalog", w.Code)
+	}
+}

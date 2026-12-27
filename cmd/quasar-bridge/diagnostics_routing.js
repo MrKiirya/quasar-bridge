@@ -342,7 +342,11 @@ function showProfileChoice() {
   byId("rule-profile-label").hidden = byId("rule-route").value !== "llm";
 }
 
+const subscriptionCatalogs = new Map();
+
 function syncEffort() {
+  const models = subscriptionCatalogs.get(byId("llm-connection").value) || [];
+  byId("llm-catalog").replaceChildren(...models.map(model => new Option(model.name, model.id)));
   const chat = profileState?.connections[byId("llm-connection").value]?.api === "chat_completions";
   byId("llm-effort").disabled = chat;
   if (chat) byId("llm-effort").value = "";
@@ -474,9 +478,14 @@ async function loadProfiles(path = "", data = null) {
   try {
     const result = data ? await post("api/llm" + path, { ...data, revision: profileState.revision }) : await request("api/llm");
     if (path === "/check") {
+      if (result.models) {
+        subscriptionCatalogs.set(data.name, result.models);
+        syncEffort();
+      }
       message("llm-status", "Каталог доступен. Моделей — " + result.count);
       return;
     }
+    if (!data || data.remove === "connection") subscriptionCatalogs.clear();
     profileState = result;
     renderProfiles();
     message("llm-status", data ? "Сохранено. Для применения перезапустите Bridge." : "");
