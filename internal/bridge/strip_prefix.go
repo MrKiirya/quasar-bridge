@@ -24,6 +24,24 @@ func (e *Engine) modelMessages(messages []llm.Message) []llm.Message {
 // stripModelPrefix removes the longest configured address at the start of the
 // request, optionally after "Алиса,". Unmatched and empty requests stay intact.
 func (e *Engine) stripModelPrefix(text string) string {
+	if name, question := e.Addresses.Match(text); name != "" {
+		return question
+	}
+	_, question := matchAddress(text, e.StripPrefixes, nil)
+	return question
+}
+
+// ProfileAddresses maps a spoken prefix to an enabled profile.
+type ProfileAddresses map[string]string
+
+func (a ProfileAddresses) Match(text string) (string, string) {
+	if len(a) == 0 {
+		return "", text
+	}
+	return matchAddress(text, nil, a)
+}
+
+func matchAddress(text string, prefixes []string, addresses ProfileAddresses) (string, string) {
 	start := strings.TrimSpace(text)
 	candidates := []string{start}
 	if rest, ok := cutModelPrefix(start, "алиса"); ok {
@@ -31,25 +49,32 @@ func (e *Engine) stripModelPrefix(text string) string {
 	}
 	matched := 0
 	var rest string
-	for _, configured := range e.StripPrefixes {
+	var profile string
+	consider := func(configured, name string) {
 		prefix := strings.TrimSpace(configured)
 		if prefix == "" {
-			continue
+			return
 		}
 		for _, candidate := range candidates {
 			if tail, ok := cutModelPrefix(candidate, prefix); ok {
 				if consumed := len(candidate) - len(tail); consumed > matched {
-					matched, rest = consumed, tail
+					matched, rest, profile = consumed, tail, name
 				}
 			}
 		}
 	}
+	for _, prefix := range prefixes {
+		consider(prefix, "")
+	}
+	for prefix, name := range addresses {
+		consider(prefix, name)
+	}
 	if matched > 0 {
 		if question := trimModelSeparator(rest); question != "" {
-			return question
+			return profile, question
 		}
 	}
-	return text
+	return "", text
 }
 
 // Match case-insensitively while slicing at the original UTF-8 boundaries.

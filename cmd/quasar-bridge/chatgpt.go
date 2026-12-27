@@ -37,6 +37,9 @@ func newLLMProfiles(cfg config) map[string]bridge.LLMProfile {
 func profilesForFile(cfg config, path string) map[string]bridge.LLMProfile {
 	profiles := make(map[string]bridge.LLMProfile, len(cfg.LLMProfiles))
 	for name, p := range cfg.LLMProfiles {
+		if p.Disabled {
+			continue
+		}
 		conn := cfg.profileConnection(p)
 		key := providerKey(path, p.Connection, conn)
 		if conn.APIKeyEnv != "" && key == "" {

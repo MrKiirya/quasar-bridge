@@ -240,6 +240,12 @@ func (c *configurationControl) TestRouting(ctx context.Context, text, wakeWord s
 		return nil, err
 	}
 	a, b := active.Preview(text, wakeWord), saved.Preview(text, wakeWord)
+	if name, _ := c.active.profileAddresses().Match(text); name != "" {
+		a = bridge.RouteDecision{Route: "llm", LLMProfile: name, Source: "profile_address"}
+	}
+	if name, _ := next.profileAddresses().Match(text); name != "" {
+		b = bridge.RouteDecision{Route: "llm", LLMProfile: name, Source: "profile_address"}
+	}
 	if c.engine.Configuration && configvoice.IsRequest(text) {
 		a = bridge.RouteDecision{Route: "llm", Source: "bridge_configuration"}
 		b = a

@@ -61,6 +61,7 @@ func withLLMFallback(ctx context.Context, notify func(string)) context.Context {
 }
 
 type Engine struct {
+	Addresses     ProfileAddresses
 	Configuration bool
 	Recovery      func(context.Context, string) (string, error)
 	SystemPrompt  string
@@ -430,6 +431,9 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	}
 	if e.Playback != nil && playback.Command(text) != "" && e.Playback.Active(ctx) {
 		return RouteDecision{Route: "playback", Source: "playback"}
+	}
+	if name, _ := e.Addresses.Match(text); name != "" {
+		return RouteDecision{Route: "llm", LLMProfile: name, Source: "profile_address"}
 	}
 	wakewordTag, _ := ctx.Value(wakewordTagKey{}).(string)
 	if d, ok := p.match(text, wakewordTag); ok {

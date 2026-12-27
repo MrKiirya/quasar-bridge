@@ -40,6 +40,8 @@ type llmConnection struct {
 }
 
 type llmProfileConfig struct {
+	Disabled        bool           `json:"disabled,omitzero"`
+	StripPrefixes   []string       `json:"strip_prefixes,omitempty"`
 	TimeoutMS       int            `json:"timeout_ms,omitempty"`
 	FallbackProfile string         `json:"fallback_profile,omitempty"`
 	Connection      string         `json:"connection,omitempty"`
@@ -288,7 +290,20 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if _, err := bridge.CompileRouting(cfg.Routing); err != nil {
 		return cfg, err
 	}
+	seenAddresses := map[string]bool{}
 	for name, profile := range cfg.LLMProfiles {
+		if !profile.Disabled {
+			for _, prefix := range profile.StripPrefixes {
+				key := strings.ToLower(strings.TrimSpace(prefix))
+				if key == "" || seenAddresses[key] {
+					return cfg, fmt.Errorf("llm_profiles %q needs a nonempty unique address", name)
+				}
+				seenAddresses[key] = true
+			}
+			if cfg.LLMProfiles[profile.FallbackProfile].Disabled {
+				return cfg, fmt.Errorf("llm_profiles %q has disabled fallback", name)
+			}
+		}
 		if profile.TimeoutMS < 0 || profile.TimeoutMS > 45000 {
 			return cfg, fmt.Errorf("llm_profiles %q: timeout_ms must be 0..45000", name)
 		}
@@ -318,18 +333,18 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		}
 	}
 	for _, name := range []string{cfg.Routing.Classifier.LLMProfile, cfg.Routing.Classifier.OnErrorProfile, cfg.Routing.Refusal.LLMProfile} {
-		if _, ok := cfg.LLMProfiles[name]; name != "" && !ok {
-			return cfg, fmt.Errorf("routing uses unknown llm_profile %q", name)
+		if p, ok := cfg.LLMProfiles[name]; name != "" && (!ok || p.Disabled) {
+			return cfg, fmt.Errorf("routing uses unknown or disabled llm_profile %q", name)
 		}
 	}
 	for name := range cfg.Routing.Classifier.LLMProfiles {
-		if _, ok := cfg.LLMProfiles[name]; !ok {
-			return cfg, fmt.Errorf("routing classifier uses unknown llm_profile %q", name)
+		if p, ok := cfg.LLMProfiles[name]; !ok || p.Disabled {
+			return cfg, fmt.Errorf("routing classifier uses unknown or disabled llm_profile %q", name)
 		}
 	}
 	for _, rule := range cfg.Routing.Rules {
-		if _, ok := cfg.LLMProfiles[rule.LLMProfile]; rule.LLMProfile != "" && !ok {
-			return cfg, fmt.Errorf("routing rule %q uses unknown llm_profile %q", rule.Name, rule.LLMProfile)
+		if p, ok := cfg.LLMProfiles[rule.LLMProfile]; rule.LLMProfile != "" && (!ok || (!rule.Disabled && p.Disabled)) {
+			return cfg, fmt.Errorf("routing rule %q uses unknown or disabled llm_profile %q", rule.Name, rule.LLMProfile)
 		}
 	}
 	return cfg, nil
@@ -376,4 +391,16 @@ func (profiles llmProfiles) validateFallbacks() error {
 		}
 	}
 	return nil
+}
+
+func (cfg config) profileAddresses() bridge.ProfileAddresses {
+	a := bridge.ProfileAddresses{}
+	for name, p := range cfg.LLMProfiles {
+		if !p.Disabled {
+			for _, prefix := range p.StripPrefixes {
+				a[strings.TrimSpace(prefix)] = name
+			}
+		}
+	}
+	return a
 }
