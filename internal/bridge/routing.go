@@ -42,6 +42,8 @@ type RoutingMatch struct {
 	Regex             string     `json:"regex,omitempty"`
 }
 type ClassifierConfig struct {
+	LLMProfile     string `json:"llm_profile,omitempty"`
+	OnErrorProfile string `json:"on_error_profile,omitempty"`
 	// Nil preserves legacy default_route=classify / direct-route semantics.
 	Enabled   *bool  `json:"enabled,omitempty"`
 	Prompt    string `json:"prompt"`
@@ -66,7 +68,9 @@ func (c ClassifierConfig) prompt() string {
 	b.WriteString("\nПри сомнении между моделями выбирай обычную.")
 	return b.String()
 }
+
 type RefusalConfig struct {
+	LLMProfile  string   `json:"llm_profile,omitempty"`
 	Enabled     bool     `json:"enabled"`
 	Prefixes    []string `json:"prefixes"`
 	ContainsAny []string `json:"contains_any"`
@@ -113,6 +117,7 @@ type RoutingPolicy struct {
 	defaultRoute                    string
 	classifier                      ClassifierConfig
 	classifierEnabled               bool
+	refusalProfile                  string
 	refusalEnabled                  bool
 	refusalPrefixes, refusalPhrases []string
 	revision                        string
@@ -245,7 +250,10 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 			return nil, errors.New("classifier llm_profiles require a name and a description")
 		}
 	}
-	p := &RoutingPolicy{defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
+	if cfg.Classifier.OnErrorProfile != "" && cfg.Classifier.OnError != "llm" {
+		return nil, errors.New("on_error_profile requires on_error llm")
+	}
+	p := &RoutingPolicy{refusalProfile: cfg.Refusal.LLMProfile, defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
 	names := map[string]bool{}
 	defaultMusic := defaultMusicFromSiteRule()
 	for i, rule := range cfg.Rules {

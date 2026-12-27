@@ -230,7 +230,7 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 	}
 }
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
-	return e.answer(ctx, text, "")
+	return e.answerProfile(ctx, text, e.policy().refusalProfile)
 }
 
 // answerProfile asks the default model when the selected profile fails. The turn
@@ -428,8 +428,12 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	if !p.classifierEnabled {
 		return RouteDecision{Route: p.defaultRoute, Source: "default"}
 	}
-	failed := RouteDecision{Route: p.classifier.OnError, Source: "classifier_error"}
-	if e.LLM == nil {
+	failed := RouteDecision{Route: p.classifier.OnError, LLMProfile: p.classifier.OnErrorProfile, Source: "classifier_error"}
+	classifier := e.LLM
+	if name := p.classifier.LLMProfile; name != "" {
+		classifier = e.LLMProfiles[name].LLM
+	}
+	if classifier == nil {
 		return failed
 	}
 	classCtx, cancel := context.WithTimeout(ctx, time.Duration(p.classifier.TimeoutMS)*time.Millisecond)
@@ -437,7 +441,7 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	messages := []llm.Message{{Role: "system", Content: p.classifier.prompt()}}
 	messages = append(messages, snapshot.Messages...)
 	messages = append(messages, llm.Message{Role: "user", Content: text})
-	answer, err := e.LLM.Complete(classCtx, messages, true)
+	answer, err := classifier.Complete(classCtx, messages, true)
 	if err != nil {
 		return failed
 	}

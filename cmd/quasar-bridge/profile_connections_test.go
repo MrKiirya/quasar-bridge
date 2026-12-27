@@ -53,3 +53,15 @@ func TestInvalidProfileConnections(t *testing.T) {
 		}
 	}
 }
+
+func TestNamedClassifierConfig(t *testing.T) {
+	for _, s := range []string{
+		`"classifier":{"llm_profile":"missing"}`,
+		`"classifier":{"on_error":"llm","on_error_profile":"missing"}`,
+		`"refusal":{"llm_profile":"missing"}`,
+	} {
+		if _, err := readConfig(configFile(t, `{"routing":{`+s+`}}`)); err == nil {
+			t.Error(s)
+		}
+	}
+}

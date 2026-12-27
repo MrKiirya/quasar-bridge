@@ -309,6 +309,11 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 			return cfg, fmt.Errorf("route_indicator colors unknown llm_profile %q", name)
 		}
 	}
+	for _, name := range []string{cfg.Routing.Classifier.LLMProfile, cfg.Routing.Classifier.OnErrorProfile, cfg.Routing.Refusal.LLMProfile} {
+		if _, ok := cfg.LLMProfiles[name]; name != "" && !ok {
+			return cfg, fmt.Errorf("routing uses unknown llm_profile %q", name)
+		}
+	}
 	for name := range cfg.Routing.Classifier.LLMProfiles {
 		if _, ok := cfg.LLMProfiles[name]; !ok {
 			return cfg, fmt.Errorf("routing classifier uses unknown llm_profile %q", name)

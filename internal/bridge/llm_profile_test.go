@@ -301,15 +301,51 @@ func TestHungModelsStillAnswerWithinTheRequest(t *testing.T) {
 
 func TestFallbackNoticeKeepsSpeechMarkup(t *testing.T) {
 	e := &Engine{
-		LLM:           completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return `<speaker voice="zahar">Ответ.`, nil }),
+		LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+			return `<speaker voice="zahar">Ответ.`, nil
+		}),
 		StripPrefixes: []string{"спроси у опуса"}, TTSMarkup: true,
 		LLMProfiles: map[string]LLMProfile{"opus": {
-			LLM:            completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "", errors.New("LLM returned HTTP 503") }),
+			LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+				return "", errors.New("LLM returned HTTP 503")
+			}),
 			FallbackNotice: "Опус недоступен.",
 		}},
 	}
 	r, err := e.ResolveDecision(t.Context(), "спроси у опуса про луну", RouteDecision{Route: "llm", LLMProfile: "opus"})
 	if err != nil || r.Answer != "Опус недоступен. Ответ." || r.speech != `Опус недоступен. <speaker voice="zahar">Ответ.` {
 		t.Fatalf("%+v, err=%v", r, err)
+	}
+}
+
+func TestNamedClassifierAndRefusal(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	cfg.Classifier.LLMProfile = "fast"
+	cfg.Classifier.OnError = "llm"
+	cfg.Classifier.OnErrorProfile = "fast"
+	cfg.Classifier.LLMProfiles = map[string]string{"smart": "анализ", "fast": "обычные вопросы"}
+	cfg.Refusal.LLMProfile = "fast"
+	choice := `{"route":"llm","llm_profile":"smart"}`
+	fast := completionFunc(func(_ context.Context, m []llm.Message, structured bool) (string, error) {
+		if structured {
+			return choice, nil
+		}
+		return "Быстрый ответ.", nil
+	})
+	e := &Engine{LLMProfiles: map[string]LLMProfile{"fast": {LLM: fast}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "задача"); d.LLMProfile != "smart" || d.Source != "classifier" {
+		t.Fatal(d)
+	}
+	choice = "invalid"
+	if d := e.Decide(t.Context(), "вопрос"); d.LLMProfile != "fast" || d.Source != "classifier_error" {
+		t.Fatal(d)
+	}
+	r, err := e.Fallback(t.Context(), "вопрос")
+	if err != nil || r.Answer != "Быстрый ответ." {
+		t.Fatal(r, err)
 	}
 }
