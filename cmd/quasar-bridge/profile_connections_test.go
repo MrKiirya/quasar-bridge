@@ -65,3 +65,23 @@ func TestNamedClassifierConfig(t *testing.T) {
 		}
 	}
 }
+
+func TestProfileFallbackValidation(t *testing.T) {
+	for _, tc := range []struct {
+		options string
+		valid   bool
+	}{
+		{`"timeout_ms":12000,"fallback_profile":"fast"`, true},
+		{`"timeout_ms":-1`, false}, {`"timeout_ms":90000`, false},
+		{`"fallback_profile":"missing"`, false}, {`"fallback_profile":"smart"`, false},
+		{`"fallback_profile":"cycle"`, false},
+	} {
+		cfg, err := readConfig(configFile(t, `{"llm_profiles":{"fast":{"base_url":"https://example.org","model":"a"},"cycle":{"base_url":"https://example.org","model":"b","fallback_profile":"smart"},"smart":{"base_url":"https://example.org","model":"c",`+tc.options+`}}}`))
+		if (err == nil) != tc.valid {
+			t.Fatal(tc.options, err)
+		}
+		if tc.valid && newLLMProfiles(cfg)["smart"].FallbackProfile != "fast" {
+			t.Fatal("missing fallback")
+		}
+	}
+}

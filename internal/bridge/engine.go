@@ -36,12 +36,13 @@ type MusicStarter interface {
 }
 
 // LLMProfile is an additional model that a routing rule can select. It answers
-// on its own: the bridge's tools stay with the default model. When it fails, the
-// default model answers instead.
+// independently using the selected client's capabilities.
 type LLMProfile struct {
-	LLM            Completer
-	SystemPrompt   string // Empty keeps Engine.SystemPrompt.
-	FallbackNotice string // Spoken before the default model's answer to a question addressed to a model.
+	LLM             Completer
+	SystemPrompt    string // Empty keeps Engine.SystemPrompt.
+	FallbackNotice  string
+	FallbackProfile string
+	Timeout         time.Duration
 }
 
 // A hung profile must leave the default model time to answer within the
@@ -53,9 +54,9 @@ const (
 
 type llmFallbackKey struct{}
 
-// withLLMFallback registers a callback for the moment the default model takes
+// withLLMFallback registers a callback for the moment a fallback model takes
 // over from a failed profile.
-func withLLMFallback(ctx context.Context, notify func()) context.Context {
+func withLLMFallback(ctx context.Context, notify func(string)) context.Context {
 	return context.WithValue(ctx, llmFallbackKey{}, notify)
 }
 
@@ -229,41 +230,67 @@ func (e *Engine) ResolveDecision(ctx context.Context, text string, decision Rout
 		return Resolution{Route: "yandex"}, nil
 	}
 }
+func notifyProfile(ctx context.Context, profile string) {
+	if notify, ok := ctx.Value(llmFallbackKey{}).(func(string)); ok {
+		notify(profile)
+	}
+}
+
 func (e *Engine) Fallback(ctx context.Context, text string) (Resolution, error) {
-	return e.answerProfile(ctx, text, e.policy().refusalProfile)
+	profile := e.policy().refusalProfile
+	notifyProfile(ctx, profile)
+	return e.answerProfile(ctx, text, profile)
 }
 
-// answerProfile asks the default model when the selected profile fails. The turn
-// is then kept for the default model, so a follow-up does not fail again.
+// Only the model that answers commits the turn. An explicit chain stops at
+// its final entry, without silently adding the main provider to the chain.
 func (e *Engine) answerProfile(ctx context.Context, text, profile string) (Resolution, error) {
-	r, err := e.answer(ctx, text, profile)
-	selected := e.LLMProfiles[profile]
-	if err == nil || selected.LLM == nil || (e.LLM == nil && e.Assistant == nil) || ctx.Err() != nil || errors.Is(err, context.Canceled) {
-		return r, err
+	current := profile
+	var notice string
+	for attempts := 0; ; attempts++ {
+		r, err := e.answer(ctx, text, current)
+		if err == nil {
+			if notice != "" {
+				r.Answer = notice + " " + r.Answer
+				if r.speech != "" {
+					r.speech = notice + " " + r.speech
+				}
+			}
+			return r, nil
+		}
+		selected := e.LLMProfiles[current]
+		if current == "" || selected.LLM == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || attempts >= len(e.LLMProfiles) {
+			return r, err
+		}
+		next := selected.FallbackProfile
+		if next == "" && (attempts > 0 || (e.LLM == nil && e.Assistant == nil)) {
+			return r, err
+		}
+		slog.Warn("llm_profile_fallback", "profile", current, "next", next, "error", err)
+		if next != "" || e.stripModelPrefix(text) != text {
+			notice = strings.TrimSpace(selected.FallbackNotice)
+			if next != "" && notice == "" {
+				notice = "Отвечает резервная модель."
+			}
+		}
+		notifyProfile(ctx, next)
+		current = next
 	}
-	slog.Warn("llm_profile_fallback", "profile", profile, "error", err)
-	if notify, ok := ctx.Value(llmFallbackKey{}).(func()); ok {
-		notify()
-	}
-	r, err = e.answer(ctx, text, "")
-	notice := strings.TrimSpace(selected.FallbackNotice)
-	if err != nil || notice == "" || e.stripModelPrefix(text) == text {
-		return r, err
-	}
-	r.Answer = notice + " " + r.Answer
-	if r.speech != "" {
-		r.speech = notice + " " + r.speech
-	}
-	return r, nil
 }
 
-// modelContext bounds only the model call: the dialogue still needs a live context after it.
-func modelContext(ctx context.Context, profile string) (context.Context, context.CancelFunc) {
-	if profile != "" {
-		return context.WithTimeout(ctx, llmProfileTimeout)
+// Bound each call without consuming the time reserved for the spoken reply.
+func modelContext(ctx context.Context, profile string, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if profile != "" && timeout == 0 {
+		timeout = llmProfileTimeout
 	}
 	if deadline, ok := ctx.Deadline(); ok {
-		return context.WithDeadline(ctx, deadline.Add(-llmFailureReserve))
+		remaining := time.Until(deadline) - llmFailureReserve
+		if timeout == 0 || remaining < timeout {
+			return context.WithDeadline(ctx, deadline.Add(-llmFailureReserve))
+		}
+	}
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
 	}
 	return ctx, func() {}
 }
@@ -298,7 +325,7 @@ func (e *Engine) answer(ctx context.Context, text, profile string) (Resolution, 
 	messages = append(messages, llm.Message{Role: "user", Content: text})
 	messages = e.modelMessages(messages)
 	private := snapshot.PrivateHistory
-	call, cancel := modelContext(ctx, profile)
+	call, cancel := modelContext(ctx, profile, e.LLMProfiles[profile].Timeout)
 	defer cancel()
 	var answer string
 	var err error

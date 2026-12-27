@@ -40,6 +40,8 @@ type llmConnection struct {
 }
 
 type llmProfileConfig struct {
+	TimeoutMS       int            `json:"timeout_ms,omitempty"`
+	FallbackProfile string         `json:"fallback_profile,omitempty"`
 	Connection      string         `json:"connection,omitempty"`
 	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
 	BaseURL         string         `json:"base_url,omitempty"`
@@ -287,6 +289,9 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	for name, profile := range cfg.LLMProfiles {
+		if profile.TimeoutMS < 0 || profile.TimeoutMS > 45000 {
+			return cfg, fmt.Errorf("llm_profiles %q: timeout_ms must be 0..45000", name)
+		}
 		conn := cfg.profileConnection(profile)
 		if profile.Connection != "" && (conn.API == "" || profile.BaseURL != "" || profile.APIKeyEnv != "") {
 			return cfg, fmt.Errorf("llm_profiles %q needs a known connection without inline base_url or api_key_env", name)
@@ -303,6 +308,9 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if err := llm.ValidateChatParameters(profile.ChatParameters); err != nil {
 			return cfg, fmt.Errorf("llm_profiles %q: %w", name, err)
 		}
+	}
+	if err := cfg.LLMProfiles.validateFallbacks(); err != nil {
+		return cfg, err
 	}
 	for _, name := range cfg.RouteIndicator.Profiles() {
 		if _, ok := cfg.LLMProfiles[name]; !ok {
@@ -348,4 +356,24 @@ func (cfg config) profileConnection(p llmProfileConfig) llmConnection {
 		return cfg.LLMConnections[p.Connection]
 	}
 	return llmConnection{API: "chat_completions", BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv}
+}
+
+func (profiles llmProfiles) validateFallbacks() error {
+	// A nonempty marker identifies the walk that first visited a profile.
+	visited := map[string]string{}
+	for start := range profiles {
+		for name := start; name != ""; name = profiles[name].FallbackProfile {
+			if _, ok := profiles[name]; !ok {
+				return fmt.Errorf("unknown fallback_profile %q", name)
+			}
+			if visited[name] == start {
+				return fmt.Errorf("fallback_profile cycle at %q", name)
+			}
+			if visited[name] != "" {
+				break
+			}
+			visited[name] = start
+		}
+	}
+	return nil
 }

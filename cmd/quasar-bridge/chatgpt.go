@@ -47,7 +47,7 @@ func profilesForFile(cfg config, path string) map[string]bridge.LLMProfile {
 			LLMChatGPTAuthFile: cfg.LLMChatGPTAuthFile, LLMReasoningEffort: p.ReasoningEffort,
 			LLMMaxOutputTokens: cfg.LLMMaxOutputTokens, LLMChatParameters: p.ChatParameters,
 		}, key)
-		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt, FallbackNotice: p.FallbackNotice}
+		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt, FallbackNotice: p.FallbackNotice, FallbackProfile: p.FallbackProfile, Timeout: time.Duration(p.TimeoutMS) * time.Millisecond}
 	}
 	return profiles
 }

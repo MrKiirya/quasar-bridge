@@ -169,7 +169,7 @@ func TestFailedLLMProfileFallsBackToDefaultModel(t *testing.T) {
 		}},
 	}
 	opus := RouteDecision{Route: "llm", LLMProfile: "opus"}
-	ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func() { notified++ })
+	ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func(string) { notified++ })
 	for _, tc := range []struct{ text, question, answer string }{
 		{"спроси у опуса, почему небо голубое", "почему небо голубое", "Опус сейчас недоступен. Ответ."},
 		{"сравни варианты", "сравни варианты", "Ответ."},
@@ -348,4 +348,23 @@ func TestNamedClassifierAndRefusal(t *testing.T) {
 	if err != nil || r.Answer != "Быстрый ответ." {
 		t.Fatal(r, err)
 	}
+}
+
+func TestNamedFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		e := &Engine{LLMProfiles: map[string]LLMProfile{
+			"smart": {Timeout: 2 * time.Second, FallbackProfile: "fast", FallbackNotice: "Переключаюсь.", LLM: completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) { <-ctx.Done(); return "", ctx.Err() })},
+			"fast":  {LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Ответ.", nil })},
+		}}
+		var switched string
+		ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func(name string) { switched = name })
+		r, err := e.ResolveDecision(ctx, "вопрос", RouteDecision{Route: "llm", LLMProfile: "smart"})
+		if err != nil || time.Since(start) != 2*time.Second || switched != "fast" || r.Answer != "Переключаюсь. Ответ." {
+			t.Fatal(r, err, switched)
+		}
+		if d := e.Decide(ctx, "а на закате"); d.LLMProfile != "fast" {
+			t.Fatal(d)
+		}
+	})
 }

@@ -606,7 +606,7 @@ func (n *Native) server(ctx context.Context, k websocket.MessageType, data []byt
 			query := p.text
 			n.mu.Unlock()
 			n.wg.Go(func() {
-				result, err := resolver.Fallback(p.ctx, query)
+				result, err := resolver.Fallback(withLLMFallback(p.ctx, func(profile string) { n.reportModel(p, profile) }), query)
 				if p.ctx.Err() != nil {
 					return
 				}
@@ -713,13 +713,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 			if routed, ok := n.resolver.(RoutedResolver); ok {
 				decision := routed.Decide(p.ctx, text)
 				slog.Info("native_route_decision", "request", requestTag(p.id), "route", decision.Route, "source", decision.Source, "llm_profile", decision.LLMProfile)
-				onLLM := func(profile string) {
-					n.mu.Lock()
-					defer n.mu.Unlock()
-					if n.OnLLM != nil && !p.canceled && n.listenTurn == p {
-						n.OnLLM(p.id, profile)
-					}
-				}
+				onLLM := func(profile string) { n.reportModel(p, profile) }
 				if decision.Route == "llm" {
 					onLLM(decision.LLMProfile)
 				}
@@ -728,7 +722,7 @@ func (n *Native) maybeResolve(p *nativeRequest) {
 					p.listenOnStreamStart = true
 					stop = n.progress(p)
 				}
-				result, err = routed.ResolveDecision(withLLMFallback(p.ctx, func() { onLLM("") }), text, decision)
+				result, err = routed.ResolveDecision(withLLMFallback(p.ctx, onLLM), text, decision)
 				stop()
 			} else {
 				result, err = n.resolver.Resolve(p.ctx, text)
@@ -972,4 +966,12 @@ func (n *Native) discardStale(p *nativeRequest) {
 	n.takeCloudLocked(p, true)
 	n.mu.Unlock()
 	_ = n.sendCancel(n.ctx, p.id)
+}
+
+func (n *Native) reportModel(p *nativeRequest, profile string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.OnLLM != nil && !p.canceled && n.listenTurn == p {
+		n.OnLLM(p.id, profile)
+	}
 }
