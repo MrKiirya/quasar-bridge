@@ -240,3 +240,39 @@ func TestCredentialAndLockSymlinksAreRejected(t *testing.T) {
 		})
 	}
 }
+
+func TestSpeakerLoginUsesDataDirectory(t *testing.T) {
+	state, home := t.TempDir(), t.TempDir()
+	t.Setenv("QUASAR_DATA_DIR", state)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	store := new(Store)
+	if _, err := store.BeginLogin(t.Context(), 1455); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(state, "chatgpt-auth.json")
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("login did not use private speaker storage")
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatal("login wrote to the home directory")
+	}
+}
+
+func TestSpeakerPreservesExistingDefaultAccount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", home)
+	t.Setenv("QUASAR_DATA_DIR", "")
+	path, err := DefaultPath()
+	if err != nil || !strings.HasPrefix(path, home+string(os.PathSeparator)) {
+		t.Fatal(path, err)
+	}
+	if _, err := new(Store).BeginLogin(t.Context(), 1455); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("QUASAR_DATA_DIR", t.TempDir())
+	if got, err := DefaultPath(); err != nil || got != path {
+		t.Fatal("existing registration lost")
+	}
+}
