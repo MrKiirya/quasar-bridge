@@ -83,3 +83,41 @@ func TestPanelLLM(t *testing.T) {
 		t.Fatal("key not cleared")
 	}
 }
+
+func TestPanelRouteSettings(t *testing.T) {
+	c := configurationFixture(t, `{"llm_model":"main","llm_connections":{"account":{"api":"chatgpt"}},"llm_profiles":{"fast":{"connection":"account","model":"small"},"smart":{"connection":"account","model":"large"}},"routing":{"classifier":{"prompt":"original"}}}`)
+	mux := http.NewServeMux()
+	registerDiagnosticsAPI(mux, diagnosticControl{Configuration: c})
+	var state struct {
+		Revision string                      `json:"revision"`
+		Profiles map[string]llmProfileConfig `json:"profiles"`
+		Routing  struct {
+			Classifier string `json:"classifier"`
+		} `json:"routing"`
+	}
+	call := func(data string) {
+		t.Helper()
+		method := "GET"
+		if data != "" {
+			method = "POST"
+			data = `{"revision":"` + state.Revision + `",` + data + "}"
+		}
+		w := diagnosticAPIRequest(mux, method, "llm", data, "application/json")
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &state) != nil {
+			t.Fatalf("status %d", w.Code)
+		}
+	}
+	call("")
+	call(`"name":"smart","profile":{"connection":"account","model":"large","strip_prefixes":["спроси у смарта"],"timeout_ms":10000,"fallback_profile":"fast"},"color":"#123abc"`)
+	if p := state.Profiles["smart"]; p.TimeoutMS != 10000 || p.FallbackProfile != "fast" || len(p.StripPrefixes) != 1 {
+		t.Fatal("profile options lost")
+	}
+	call(`"routing":{"classifier":"fast","descriptions":{"fast":"обычные","smart":"сложные"},"on_error":"yandex","refusal":"fast","refusal_enabled":true,"conversation":true,"indicator":true}`)
+	cfg, err := readConfig(c.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Routing.Classifier != "fast" || cfg.Routing.Classifier.Prompt != "original" || cfg.Routing.Classifier.LLMProfiles["smart"] != "сложные" || cfg.Routing.Refusal.LLMProfile != "fast" || !cfg.LLMConversation || !cfg.RouteIndicator.Enabled || cfg.RouteIndicator.Colors["llm:smart"] != "#123abc" || len(cfg.Routing.Rules) == 0 {
+		t.Fatal("incomplete routing settings")
+	}
+}

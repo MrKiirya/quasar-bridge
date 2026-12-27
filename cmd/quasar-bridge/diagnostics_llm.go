@@ -16,7 +16,20 @@ import (
 	"time"
 )
 
+type panelRouting struct {
+	Classifier     string            `json:"classifier"`
+	Descriptions   map[string]string `json:"descriptions"`
+	OnError        string            `json:"on_error"`
+	OnErrorProfile string            `json:"on_error_profile"`
+	Refusal        string            `json:"refusal"`
+	RefusalEnabled bool              `json:"refusal_enabled"`
+	Conversation   bool              `json:"conversation"`
+	Indicator      bool              `json:"indicator"`
+}
+
 type panelEdit struct {
+	Routing    *panelRouting     `json:"routing,omitempty"`
+	Color      *string           `json:"color,omitempty"`
 	Revision   string            `json:"revision"`
 	Name       string            `json:"name"`
 	Connection *llmConnection    `json:"connection,omitempty"`
@@ -65,9 +78,13 @@ func (c *configurationControl) panelState(raw []byte, cfg config) map[string]any
 			profiles[name] = map[string]bool{"legacy": true}
 			continue
 		}
-		profiles[name] = map[string]string{"connection": p.Connection, "model": p.Model, "reasoning_effort": p.ReasoningEffort, "system_prompt": p.SystemPrompt, "fallback_notice": p.FallbackNotice}
+		profiles[name] = map[string]any{
+			"strip_prefixes": p.StripPrefixes, "timeout_ms": p.TimeoutMS, "fallback_profile": p.FallbackProfile,
+			"disabled": p.Disabled, "connection": p.Connection, "model": p.Model, "reasoning_effort": p.ReasoningEffort, "system_prompt": p.SystemPrompt, "fallback_notice": p.FallbackNotice}
 	}
-	return map[string]any{"revision": fmt.Sprintf("%x", revision.Sum(nil)), "connections": connections, "profiles": profiles}
+	classifier, refusal := cfg.Routing.Classifier, cfg.Routing.Refusal
+	routing := panelRouting{Classifier: classifier.LLMProfile, Descriptions: classifier.LLMProfiles, OnError: classifier.OnError, OnErrorProfile: classifier.OnErrorProfile, Refusal: refusal.LLMProfile, RefusalEnabled: refusal.Enabled, Conversation: cfg.LLMConversation, Indicator: cfg.RouteIndicator.Enabled}
+	return map[string]any{"routing": routing, "colors": cfg.RouteIndicator.Colors, "revision": fmt.Sprintf("%x", revision.Sum(nil)), "connections": connections, "profiles": profiles}
 }
 
 func (c *configurationControl) registerLLM(register func(string, http.HandlerFunc)) {
@@ -159,7 +176,7 @@ func (c *configurationControl) registerLLM(register func(string, http.HandlerFun
 func (c *configurationControl) savePanelEdit(raw []byte, cfg config, e panelEdit) (map[string]any, error) {
 	invalid := errors.New("invalid panel edit")
 	info, err := os.Lstat(c.path)
-	if err != nil || !info.Mode().IsRegular() || strings.TrimSpace(e.Name) == "" || len(e.Name) > 128 || strings.ContainsRune(e.Name, 0) {
+	if err != nil || !info.Mode().IsRegular() || (e.Routing == nil && strings.TrimSpace(e.Name) == "") || len(e.Name) > 128 || strings.ContainsRune(e.Name, 0) {
 		return nil, invalid
 	}
 	if cfg.LLMConnections == nil {
@@ -170,22 +187,56 @@ func (c *configurationControl) savePanelEdit(raw []byte, cfg config, e panelEdit
 	}
 	old, exists := cfg.LLMConnections[e.Name]
 	p, hasProfile := cfg.LLMProfiles[e.Name]
+	changes := map[string]any{}
+	if e.Color != nil && e.Profile == nil {
+		return nil, invalid
+	}
 	switch {
+	case e.Routing != nil:
+		if e.Name != "" || e.Profile != nil || e.Connection != nil || e.Remove != "" {
+			return nil, invalid
+		}
+		r := e.Routing
+		changes["routing.classifier.llm_profile"] = r.Classifier
+		changes["routing.classifier.llm_profiles"] = r.Descriptions
+		changes["routing.classifier.on_error"] = r.OnError
+		changes["routing.classifier.on_error_profile"] = r.OnErrorProfile
+		changes["routing.refusal.llm_profile"] = r.Refusal
+		changes["routing.refusal.enabled"] = r.RefusalEnabled
+		changes["llm_conversation"] = r.Conversation
+		changes["route_indicator.enabled"] = r.Indicator
 	case e.Connection != nil && e.Profile == nil && e.Remove == "":
 		if exists || e.Connection.APIKeyEnv != "" || strings.Contains(e.Connection.BaseURL, "?") {
 			return nil, invalid
 		}
 		cfg.LLMConnections[e.Name] = *e.Connection
+		changes["llm_connections"] = cfg.LLMConnections
 	case e.Profile != nil && e.Connection == nil && e.Remove == "":
 		if e.Profile.Connection == "" || (hasProfile && p.Connection == "") || e.Profile.APIKeyEnv != "" || e.Profile.BaseURL != "" || e.Profile.ChatParameters != nil {
 			return nil, invalid
 		}
 		e.Profile.ChatParameters = p.ChatParameters
 		cfg.LLMProfiles[e.Name] = *e.Profile
+		changes["llm_profiles"] = cfg.LLMProfiles
+		if e.Color != nil {
+			if cfg.RouteIndicator.Colors == nil {
+				cfg.RouteIndicator.Colors = map[string]string{}
+			}
+			if *e.Color == "" {
+				delete(cfg.RouteIndicator.Colors, "llm:"+e.Name)
+			} else {
+				cfg.RouteIndicator.Colors["llm:"+e.Name] = *e.Color
+			}
+			changes["route_indicator.colors"] = cfg.RouteIndicator.Colors
+		}
 	case e.Remove == "profile" && e.Profile == nil && e.Connection == nil && hasProfile && p.Connection != "":
 		delete(cfg.LLMProfiles, e.Name)
+		changes["llm_profiles"] = cfg.LLMProfiles
+		delete(cfg.RouteIndicator.Colors, "llm:"+e.Name)
+		changes["route_indicator.colors"] = cfg.RouteIndicator.Colors
 	case e.Remove == "connection" && e.Profile == nil && e.Connection == nil && exists && providerKey(c.path, e.Name, old) == "" && old.APIKeyEnv == "":
 		delete(cfg.LLMConnections, e.Name)
+		changes["llm_connections"] = cfg.LLMConnections
 	default:
 		return nil, invalid
 	}
@@ -193,9 +244,9 @@ func (c *configurationControl) savePanelEdit(raw []byte, cfg config, e panelEdit
 	if json.Unmarshal(raw, &doc) != nil || doc == nil {
 		return nil, invalid
 	}
-	for name, v := range map[string]any{"llm_profiles": cfg.LLMProfiles, "llm_connections": cfg.LLMConnections} {
-		doc[name], err = json.Marshal(v, json.Deterministic(true))
-		if err != nil {
+	for name, v := range changes {
+		value, err := json.Marshal(v, json.Deterministic(true))
+		if err != nil || setConfigValue(doc, name, value) != nil {
 			return nil, invalid
 		}
 	}
