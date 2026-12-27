@@ -65,10 +65,22 @@ type Status struct {
 
 func DefaultPath() (string, error) {
 	base, err := os.UserConfigDir()
+	legacy := filepath.Join(base, "quasar-bridge", "chatgpt.json")
+	// The speaker launcher exports a persistent data directory. HOME can
+	// be read-only even when ChatGPT login is available in the panel.
+	if state := os.Getenv("QUASAR_DATA_DIR"); filepath.IsAbs(state) {
+		if err == nil {
+			// Keep existing registrations, including files we cannot inspect.
+			if _, statErr := os.Lstat(legacy); !errors.Is(statErr, os.ErrNotExist) {
+				return legacy, nil
+			}
+		}
+		return filepath.Join(state, "chatgpt-auth.json"), nil
+	}
 	if err != nil {
 		return "", errors.New("cannot locate ChatGPT credential directory; set llm_chatgpt_auth_file")
 	}
-	return filepath.Join(base, "quasar-bridge", "chatgpt.json"), nil
+	return legacy, nil
 }
 
 func (s *Store) filename() (string, error) {

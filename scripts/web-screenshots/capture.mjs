@@ -91,6 +91,17 @@ async function checkRouting(page, output) {
     assert.equal(result.classifier_called, false);
     await page.locator("#routing-result").waitFor();
   };
+  await page.evaluate(() => {
+    const rule = { route: "llm", source: "rule", rule: "demo" };
+    renderRouteComparison("routing-result", {
+      active: { ...rule, llm_profile: "fast" },
+      saved: { ...rule, llm_profile: "smart" }
+    });
+  });
+  const targets = await page.locator("#routing-result strong").allTextContents();
+  assert.equal(targets.length, 2);
+  assert.match(targets[0], /fast/);
+  assert.match(targets[1], /smart/);
   await test.getByLabel("ID слова активации").fill("another");
   await check("home_devices");
   await test.getByLabel("ID слова активации").fill("demo");
@@ -142,6 +153,45 @@ async function checkRouting(page, output) {
   await editor.getByRole("button", { name: "Удалить правило…" }).click();
   await editor.waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "Изменить правило Свет в мастерской" }).waitFor({ state: "detached" });
+}
+
+async function checkProfiles(page) {
+  await page.getByRole("link", { name: "Маршрутизация", exact: true }).click();
+  await page.locator("#llm-editor summary").click();
+  const submit = async id => {
+    const saved = page.waitForResponse(r => r.url().endsWith("/api/llm") && r.request().method() === "POST");
+    await page.locator("#" + id + " button[type=submit]").click();
+    assert.equal((await saved).status(), 200);
+    await page.waitForFunction(() => !document.querySelector("#llm-fields").disabled);
+  };
+  await page.locator("#llm-name").fill("demo");
+  await submit("llm-add");
+  for (const name of ["fast", "smart"]) {
+    await page.locator("#llm-profile").fill(name);
+    await page.locator("#llm-model").fill("fixture-model");
+    await page.locator("#llm-effort").selectOption(name === "fast" ? "low" : "high");
+    if (name === "smart") {
+      await page.locator("#llm-prefixes").fill("спроси у смарта");
+      await page.locator("#llm-fallback").selectOption("fast");
+      await page.locator("#llm-timeout").fill("15000");
+      await page.locator("#llm-color").fill("#123abc");
+    }
+    await submit("llm-save");
+  }
+  await page.locator("#llm-classifier").selectOption("fast");
+  await page.locator("#llm-refusal").selectOption("fast");
+  await page.locator("#llm-descriptions textarea[name=smart]").fill("Сложные вопросы");
+  await submit("llm-routing");
+  await page.reload();
+  await page.locator("#llm-editor summary").click();
+  await page.locator("#llm-profiles .actions").filter({ hasText: "smart" }).getByText("Изменить").click();
+  assert.equal(await page.locator("#llm-classifier").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-refusal").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-descriptions textarea[name=smart]").inputValue(), "Сложные вопросы");
+  assert.equal(await page.locator("#llm-fallback").inputValue(), "fast");
+  assert.equal(await page.locator("#llm-timeout").inputValue(), "15000");
+  assert.equal(await page.locator("#llm-color").inputValue(), "#123abc");
+  assert.equal(await page.locator("#llm-prefixes").inputValue(), "спроси у смарта");
 }
 
 async function checkAccount(page, output) {
@@ -435,6 +485,7 @@ async function capture(binary, output) {
     assert.ok(insideViewport, "capture would crop a chat message");
     await page.mouse.move(5, 5);
     await page.screenshot({ path: path.join(output, "web-panel-chat.png"), animations: "disabled" });
+    await checkProfiles(page);
     assert.deepEqual(pageErrors, []);
   } finally {
     await browser?.close();

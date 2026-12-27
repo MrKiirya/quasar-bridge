@@ -3,6 +3,8 @@
 Полное руководство перенесено в [wiki](https://github.com/skrashevich/quasar-bridge/wiki).
 Документация разбита на 37 тематических страниц с общим оглавлением и боковым меню.
 
+- [Настройка профилей в панели](fork.md#профили-в-панели).
+- [Именованные подключения и профили моделей в форке](fork.md#именованные-подключения).
 - [Установка на колонку](https://github.com/skrashevich/quasar-bridge/wiki/Установка-на-колонку).
 - [Сборка и первый запуск на сервере](https://github.com/skrashevich/quasar-bridge/wiki/Установка-на-сервер).
 - [Все разделы](https://github.com/skrashevich/quasar-bridge/wiki).

@@ -169,7 +169,7 @@ func TestFailedLLMProfileFallsBackToDefaultModel(t *testing.T) {
 		}},
 	}
 	opus := RouteDecision{Route: "llm", LLMProfile: "opus"}
-	ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func() { notified++ })
+	ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func(string) { notified++ })
 	for _, tc := range []struct{ text, question, answer string }{
 		{"спроси у опуса, почему небо голубое", "почему небо голубое", "Опус сейчас недоступен. Ответ."},
 		{"сравни варианты", "сравни варианты", "Ответ."},
@@ -301,15 +301,107 @@ func TestHungModelsStillAnswerWithinTheRequest(t *testing.T) {
 
 func TestFallbackNoticeKeepsSpeechMarkup(t *testing.T) {
 	e := &Engine{
-		LLM:           completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return `<speaker voice="zahar">Ответ.`, nil }),
+		LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+			return `<speaker voice="zahar">Ответ.`, nil
+		}),
 		StripPrefixes: []string{"спроси у опуса"}, TTSMarkup: true,
 		LLMProfiles: map[string]LLMProfile{"opus": {
-			LLM:            completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "", errors.New("LLM returned HTTP 503") }),
+			LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) {
+				return "", errors.New("LLM returned HTTP 503")
+			}),
 			FallbackNotice: "Опус недоступен.",
 		}},
 	}
 	r, err := e.ResolveDecision(t.Context(), "спроси у опуса про луну", RouteDecision{Route: "llm", LLMProfile: "opus"})
 	if err != nil || r.Answer != "Опус недоступен. Ответ." || r.speech != `Опус недоступен. <speaker voice="zahar">Ответ.` {
 		t.Fatalf("%+v, err=%v", r, err)
+	}
+}
+
+func TestNamedClassifierAndRefusal(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Rules = nil
+	cfg.Classifier.LLMProfile = "fast"
+	cfg.Classifier.OnError = "llm"
+	cfg.Classifier.OnErrorProfile = "fast"
+	cfg.Classifier.LLMProfiles = map[string]string{"smart": "анализ", "fast": "обычные вопросы"}
+	cfg.Refusal.LLMProfile = "fast"
+	choice := `{"route":"llm","llm_profile":"smart"}`
+	fast := completionFunc(func(_ context.Context, m []llm.Message, structured bool) (string, error) {
+		if structured {
+			return choice, nil
+		}
+		return "Быстрый ответ.", nil
+	})
+	e := &Engine{LLMProfiles: map[string]LLMProfile{"fast": {LLM: fast}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "задача"); d.LLMProfile != "smart" || d.Source != "classifier" {
+		t.Fatal(d)
+	}
+	choice = "invalid"
+	if d := e.Decide(t.Context(), "вопрос"); d.LLMProfile != "fast" || d.Source != "classifier_error" {
+		t.Fatal(d)
+	}
+	r, err := e.Fallback(t.Context(), "вопрос")
+	if err != nil || r.Answer != "Быстрый ответ." {
+		t.Fatal(r, err)
+	}
+}
+
+func TestNamedFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		e := &Engine{LLMProfiles: map[string]LLMProfile{
+			"smart": {Timeout: 2 * time.Second, FallbackProfile: "fast", FallbackNotice: "Переключаюсь.", LLM: completionFunc(func(ctx context.Context, _ []llm.Message, _ bool) (string, error) { <-ctx.Done(); return "", ctx.Err() })},
+			"fast":  {LLM: completionFunc(func(context.Context, []llm.Message, bool) (string, error) { return "Ответ.", nil })},
+		}}
+		var switched string
+		ctx := withLLMFallback(dialogue.WithSpeaker(t.Context(), "speaker"), func(name string) { switched = name })
+		r, err := e.ResolveDecision(ctx, "вопрос", RouteDecision{Route: "llm", LLMProfile: "smart"})
+		if err != nil || time.Since(start) != 2*time.Second || switched != "fast" || r.Answer != "Переключаюсь. Ответ." {
+			t.Fatal(r, err, switched)
+		}
+		if d := e.Decide(ctx, "а на закате"); d.LLMProfile != "fast" {
+			t.Fatal(d)
+		}
+	})
+}
+
+func TestClassifierSelectsComplexRequests(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Classifier.LLMProfile = "fast"
+	cfg.Classifier.LLMProfiles = map[string]string{"fast": "обычные запросы", "smart": "программирование"}
+	calls := 0
+	e := &Engine{LLMProfiles: map[string]LLMProfile{"fast": {LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+		calls++
+		if strings.Contains(m[len(m)-1].Content, "код") {
+			return `{"route":"llm","llm_profile":"smart"}`, nil
+		}
+		return `{"route":"llm"}`, nil
+	})}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "напиши код"); d.LLMProfile != "smart" || d.Source != "classifier" {
+		t.Fatal(d)
+	}
+	if d := e.Decide(t.Context(), "обычный вопрос"); d.LLMProfile != "fast" {
+		t.Fatal(d)
+	}
+	if d := e.Decide(t.Context(), "поставь таймер"); d.Route != "yandex" || calls != 2 {
+		t.Fatal(d, calls)
+	}
+	for i := range cfg.Rules {
+		if cfg.Rules[i].Name == "complex_queries" {
+			cfg.Rules[i].LLMProfile = "fast"
+		}
+	}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "напиши код"); d.LLMProfile != "fast" || d.Source != "rule" {
+		t.Fatal(d)
 	}
 }

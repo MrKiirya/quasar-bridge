@@ -61,6 +61,54 @@
     </section>
     <section id="routing" class="page" aria-label="Правила маршрутизации" hidden>
       <p id="routing-observe" class="notice" hidden>Bridge работает в режиме наблюдения и передаёт запросы колонки Алисе. Здесь можно проверить маршрутизацию для гибридного режима.</p>
+      <details class="surface" id="llm-editor">
+        <summary>Подключения и профили моделей</summary>
+        <p class="small muted">Сначала добавьте подключение, затем профиль. После изменения настроек перезапустите Bridge перед назначением профиля в правилах.</p>
+        <button id="llm-refresh" type="button">Обновить список</button>
+        <p class="notice" role="status" hidden id="llm-status"></p>
+        <fieldset id="llm-fields" disabled>
+          <h3>Подключения</h3>
+          <div id="llm-list"></div>
+          <form id="llm-add" class="rule-grid">
+            <label>Имя подключения<input id="llm-name" required maxlength="128"></label>
+            <label>API<select id="llm-api"><option value="chatgpt">ChatGPT · вход через панель</option><option value="responses">Responses</option><option value="chat_completions">Chat Completions</option></select></label>
+            <label id="llm-url-label" hidden>Адрес API<input type="url" id="llm-url" list="llm-endpoints" placeholder="https://provider.example/v1"><datalist id="llm-endpoints"><option value="https://api.openai.com/v1">OpenAI</option><option value="https://api.anthropic.com/v1">Anthropic · Chat Completions</option></datalist></label>
+            <button type="submit">Добавить подключение</button>
+          </form>
+          <h3>Профили</h3>
+          <div id="llm-profiles"></div>
+          <form id="llm-save" class="rule-grid">
+            <label>Имя профиля<input id="llm-profile" required maxlength="128"></label>
+            <label>Подключение<select id="llm-connection" required></select></label>
+            <label>Идентификатор модели<input id="llm-model" required list="llm-catalog"><datalist id="llm-catalog"></datalist></label>
+            <label>Глубина рассуждения<select id="llm-effort"><option value="">По умолчанию</option><option>none</option><option>minimal</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option></select></label>
+            <label>Системный промпт<textarea id="llm-prompt" placeholder="Общий промпт"></textarea></label>
+            <label>Обращения, по одному в строке<textarea id="llm-prefixes" placeholder="спроси у смарта"></textarea></label>
+            <label>Тайм-аут, мс<input id="llm-timeout" type="number" min="1" max="45000" placeholder="45000"></label>
+            <label>Резервная модель<select id="llm-fallback"></select></label>
+            <label>Цвет кольца<input id="llm-color" pattern="#[a-fA-F0-9]{6}" placeholder="#ff5000 или общий цвет"></label>
+            <label class="switch-label"><input type="checkbox" id="llm-enabled"> Профиль включён</label>
+            <label>Фраза при замене модели<input id="llm-notice"></label>
+            <button type="submit" class="primary">Сохранить профиль</button>
+            <button id="llm-clear" type="button">Новый профиль</button>
+          </form>
+          <h3>Выбор модели</h3>
+          <form id="llm-routing">
+            <div class="rule-grid">
+              <label>Модель классификатора<select id="llm-classifier"></select></label>
+              <label>Если классификатор не ответил<select id="llm-error-route"></select></label>
+              <label id="llm-error-label">Модель при ошибке<select id="llm-error-profile"></select></label>
+              <label class="switch-label"><input type="checkbox" id="llm-refusal-enabled"> Передавать вопрос после отказа Алисы</label>
+              <label>Модель после отказа<select id="llm-refusal"></select></label>
+              <label class="switch-label"><input type="checkbox" id="llm-conversation"> Продолжать разговор с ответившей моделью</label>
+              <label class="switch-label"><input type="checkbox" id="llm-indicator"> Подсвечивать кольцо по маршруту</label>
+            </div>
+            <p class="small muted">Включите классификатор в разделе «Если правила не подошли». Опишите задачи для каждого профиля. Оставьте поле пустым, чтобы исключить профиль из автоматического выбора.</p>
+            <div class="rule-grid" id="llm-descriptions"></div>
+            <button type="submit" class="primary">Сохранить выбор модели</button>
+          </form>
+        </fieldset>
+      </details>
       <form id="routing-test" class="surface route-test">
         <h2>Проверка фразы</h2><p class="muted">Введите запрос, чтобы увидеть обработчик и совпавшее правило. Проверка не выполняет команду и не вызывает модель.</p>
         <div class="test-inputs"><label>Пробная фраза<input id="routing-phrase" placeholder="Например, включи свет на кухне" required maxlength="8000"></label><label>ID слова активации <span class="optional">(необязательно)</span><input id="routing-wake" placeholder="Например, alice"></label><button type="submit" class="primary">Проверить</button></div>
@@ -79,7 +127,7 @@
       <dialog id="rule-dialog" aria-labelledby="rule-dialog-title">
         <header class="section-heading"><h2 id="rule-dialog-title">Новое правило</h2><button type="button" class="quiet" id="rule-close" aria-label="Закрыть редактор">Закрыть</button></header>
         <form id="rule-editor">
-        <div class="rule-grid"><label>Название<input id="rule-name" required></label><label>Обработчик<select id="rule-route"></select></label></div>
+        <div class="rule-grid"><label>Название<input id="rule-name" required></label><label>Обработчик<select id="rule-route"></select></label><label id="rule-profile-label">Профиль<select id="rule-profile"></select></label></div>
         <div class="rule-grid"><label>Место в списке<select id="rule-before"></select></label><label class="switch-label"><input type="checkbox" id="rule-enabled" checked> Правило включено</label></div>
         <h3>Условия совпадения</h3><p class="muted small">Заполните хотя бы одно условие для совпадения. Разные условия должны выполняться одновременно. В списках пишите каждую фразу с новой строки.</p>
         <div id="rule-conditions" class="rule-grid"></div>

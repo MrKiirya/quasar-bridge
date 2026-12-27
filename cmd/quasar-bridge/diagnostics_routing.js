@@ -17,6 +17,11 @@ const ruleFields = [
   ["regex", "Регулярное выражение Go"]
 ];
 
+function routeTarget(decision) {
+  const name = routeName(decision.route);
+  return decision.llm_profile ? name + " · " + decision.llm_profile : name;
+}
+
 function routeOptions(select) {
   select.replaceChildren(...["yandex", "llm", "home"].map(route => new Option(routeName(route), route)));
 }
@@ -52,7 +57,7 @@ function showRouting() {
     const title = element("strong", "", ruleLabel(rule.name));
     if (defaultRuleLabels.has(rule.name)) title.append(element("small", "rule-id", rule.name));
     copy.append(title, element("span", "small muted", summary.join(" · ")));
-    const target = element("span", "rule-target", routeName(rule.route));
+    const target = element("span", "rule-target", routeTarget(rule));
     if (rule.disabled) target.append(element("small", "", "Выключено"));
     const edit = element("button", "quiet", "Изменить");
     edit.type = "button";
@@ -73,6 +78,7 @@ function showClassifierHelp() {
 
 async function loadRouting() {
   if (routingView.busy) return;
+  loadProfiles();
   routingView.busy = true;
   showRouting();
   resetRouteTest();
@@ -122,13 +128,13 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    message("routing-live-result", [routeName(result.route), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
+    message("routing-live-result", [routeTarget(result), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }
 
 function renderRouteComparison(id, { active, saved }) {
-  const same = active.route === saved.route && active.rule === saved.rule && active.source === saved.source;
+  const same = active.route === saved.route && active.rule === saved.rule && active.source === saved.source && active.llm_profile === saved.llm_profile;
   const versions = same ? [["Действующие и сохранённые правила", active]] : [["Действующие правила", active], ["Сохранённые правила", saved]];
   const output = byId(id);
   output.replaceChildren(...versions.map(([title, decision]) => {
@@ -136,7 +142,7 @@ function renderRouteComparison(id, { active, saved }) {
     let reason = sourceNames[decision.source] || decision.source;
     if (decision.rule) reason = "Совпало правило «" + ruleLabel(decision.rule) + "».";
     else if (decision.route === "classify") reason = "В реальном запросе обработчика выберет модель.";
-    section.append(element("h3", "", title), element("strong", "", routeName(decision.route)), element("p", "small muted", reason));
+    section.append(element("h3", "", title), element("strong", "", routeTarget(decision)), element("p", "small muted", reason));
     return section;
   }));
   output.hidden = false;
@@ -170,6 +176,12 @@ function openRule(rule) {
   byId("rule-name").value = rule?.name || "";
   byId("rule-name").readOnly = Boolean(rule);
   byId("rule-route").value = rule?.route || "llm";
+  const selected = rule?.llm_profile || "";
+  const names = new Set(enabledProfiles());
+  if (selected) names.add(selected);
+  byId("rule-profile").replaceChildren(new Option("Основная модель", ""), ...Array.from(names, name => new Option(name, name)));
+  byId("rule-profile").value = selected;
+  showProfileChoice();
   byId("rule-before").replaceChildren(...rules.filter(item => item.name !== rule?.name).map(item => new Option("Перед «" + ruleLabel(item.name) + "»", item.name)), new Option("В конце списка", ""));
   byId("rule-before").value = rules[index + 1]?.name || "";
   byId("rule-enabled").checked = !rule?.disabled;
@@ -210,7 +222,7 @@ function readRuleDraft() {
     throw new Error("Добавьте фразу, начало фразы, группу, слово активации или регулярное выражение.");
   }
   const draft = { name, route: byId("rule-route").value, disabled: !byId("rule-enabled").checked, match };
-  if (original?.llm_profile && draft.route === "llm") draft.llm_profile = original.llm_profile;
+  if (draft.route === "llm" && byId("rule-profile").value) draft.llm_profile = byId("rule-profile").value;
   return draft;
 }
 
@@ -229,7 +241,7 @@ async function previewRule(event) {
     message("rule-preview-result", "Проверяем условия…");
     const { matched } = await post("api/routing/preview", { rule, text, wake_word: byId("rule-wake").value.trim() });
     if (version !== routingView.previewVersion) return;
-    let result = matched ? "Условия совпали. Обработчик — " + routeName(rule.route) + "." : "Фраза не подходит под условия правила.";
+    let result = matched ? "Условия совпали. Обработчик — " + routeTarget(rule) + "." : "Фраза не подходит под условия правила.";
     if (rule.disabled) result += " Правило выключено и пропускается при маршрутизации.";
     message("rule-preview-result", result);
   } catch (error) {
@@ -289,6 +301,7 @@ async function changeRouting(endpoint, body) {
 }
 
 function setupRouting() {
+  setupProfiles();
   routeOptions(byId("default-route"));
   routeOptions(byId("rule-route"));
   for (const [key, title] of ruleFields) {
@@ -319,5 +332,204 @@ function setupRouting() {
   byId("routing-options").addEventListener("submit", event => {
     event.preventDefault();
     changeRouting("options", { expected_revision: routingView.data.saved_revision, classifier_enabled: byId("classifier-enabled").checked, default_route: byId("default-route").value });
+  });
+}
+
+let profileState = null;
+let profilesBusy = false;
+
+function showProfileChoice() {
+  byId("rule-profile-label").hidden = byId("rule-route").value !== "llm";
+}
+
+const subscriptionCatalogs = new Map();
+
+function syncEffort() {
+  const models = subscriptionCatalogs.get(byId("llm-connection").value) || [];
+  byId("llm-catalog").replaceChildren(...models.map(model => new Option(model.name, model.id)));
+  const chat = profileState?.connections[byId("llm-connection").value]?.api === "chat_completions";
+  byId("llm-effort").disabled = chat;
+  if (chat) byId("llm-effort").value = "";
+}
+
+function enabledProfiles() {
+  return Object.keys(profileState?.profiles || {}).filter(name => !profileState.profiles[name].disabled);
+}
+
+function profileSelect(id, value, exclude = "") {
+  const options = enabledProfiles().filter(name => name !== exclude);
+  byId(id).replaceChildren(new Option("Основная модель", ""), ...options.map(name => new Option(name, name)));
+  byId(id).value = value || "";
+}
+
+function editProfile(name, profile) {
+  profileSelect("llm-fallback", profile?.fallback_profile, name);
+  byId("llm-prefixes").value = (profile?.strip_prefixes || []).join("\n");
+  byId("llm-timeout").value = profile?.timeout_ms || "";
+  byId("llm-color").value = profileState.colors["llm:" + name] || "";
+  byId("llm-enabled").checked = !profile?.disabled;
+  byId("llm-profile").value = name;
+  byId("llm-profile").readOnly = Boolean(name);
+  if (profile) byId("llm-connection").value = profile.connection;
+  byId("llm-model").value = profile?.model || "";
+  byId("llm-effort").value = profile?.reasoning_effort || "";
+  byId("llm-prompt").value = profile?.system_prompt || "";
+  byId("llm-notice").value = profile?.fallback_notice || "";
+  syncEffort();
+}
+
+function profileButton(title, action) {
+  const button = element("button", "quiet", title);
+  button.type = "button";
+  button.addEventListener("click", action);
+  return button;
+}
+
+function renderProfiles() {
+  const list = byId("llm-list");
+  list.replaceChildren();
+  byId("llm-connection").replaceChildren(...Object.keys(profileState.connections).map(name => new Option(name, name)));
+  for (const [name, conn] of Object.entries(profileState.connections)) {
+    const row = element("div", "actions");
+    row.append(element("strong", "", name), element("span", "small", conn.api + " " + conn.base_url));
+    if (conn.api !== "chatgpt") {
+      row.append(element("span", "muted", conn.has_key ? "Ключ задан" : "Без ключа"));
+      if (!conn.external) {
+        const input = element("input");
+        input.type = "password";
+        input.autocomplete = "new-password";
+        input.placeholder = "Новый ключ";
+        input.setAttribute("aria-label", "Ключ для " + name);
+        row.append(input, profileButton("Записать ключ", () => {
+          if (!input.value) return;
+          const key = input.value;
+          input.value = "";
+          loadProfiles("/key", { name, key });
+        }));
+        if (conn.has_key) row.append(profileButton("Очистить ключ", () => {
+          if (confirm("Очистить ключ для «" + name + "»?")) loadProfiles("/key", { name, key: "" });
+        }));
+      }
+    }
+    row.append(profileButton("Проверить каталог", () => loadProfiles("/check", { name })));
+    if (!conn.has_key && !conn.external) row.append(removeProfileItem(name, "connection"));
+    list.append(row);
+  }
+  const profiles = byId("llm-profiles");
+  profiles.replaceChildren();
+  for (const [name, p] of Object.entries(profileState.profiles)) {
+    const row = element("div", "actions");
+    row.append(element("strong", "", name), element("span", "muted", p.legacy ? "Из файла" : p.connection + " · " + p.model + (p.disabled ? " · выключен" : "")));
+    if (!p.legacy) row.append(profileButton("Изменить", () => editProfile(name, p)), removeProfileItem(name, "profile"));
+    profiles.append(row);
+  }
+  editProfile("", null);
+  renderProfileRouting(profileState.routing);
+}
+
+function showErrorProfile() {
+  byId("llm-error-label").hidden = byId("llm-error-route").value !== "llm";
+}
+
+function renderProfileRouting(routing) {
+  profileSelect("llm-classifier", routing.classifier);
+  profileSelect("llm-error-profile", routing.on_error_profile);
+  profileSelect("llm-refusal", routing.refusal);
+  byId("llm-error-route").value = routing.on_error;
+  showErrorProfile();
+  byId("llm-refusal-enabled").checked = routing.refusal_enabled;
+  byId("llm-conversation").checked = routing.conversation;
+  byId("llm-indicator").checked = routing.indicator;
+  byId("llm-descriptions").replaceChildren(...enabledProfiles().map(name => {
+    const label = element("label", "", "Задачи для «" + name + "»");
+    const field = element("textarea");
+    field.name = name;
+    field.value = routing.descriptions?.[name] || "";
+    label.append(field);
+    return label;
+  }));
+}
+
+function saveProfileRouting(event) {
+  event.preventDefault();
+  const descriptions = Object.create(null);
+  for (const field of byId("llm-descriptions").querySelectorAll("textarea")) {
+    if (field.value.trim()) descriptions[field.name] = field.value.trim();
+  }
+  const route = byId("llm-error-route").value;
+  loadProfiles("", { routing: {
+    classifier: byId("llm-classifier").value, descriptions,
+    on_error: route, on_error_profile: route === "llm" ? byId("llm-error-profile").value : "",
+    refusal: byId("llm-refusal").value, refusal_enabled: byId("llm-refusal-enabled").checked,
+    conversation: byId("llm-conversation").checked, indicator: byId("llm-indicator").checked
+  } });
+}
+
+function removeProfileItem(name, remove) {
+  return profileButton("Удалить", () => {
+    if (confirm("Удалить «" + name + "»?")) loadProfiles("", { name, remove });
+  });
+}
+
+async function loadProfiles(path = "", data = null) {
+  if (profilesBusy) return;
+  profilesBusy = true;
+  byId("llm-fields").disabled = true;
+  try {
+    const result = data ? await post("api/llm" + path, { ...data, revision: profileState.revision }) : await request("api/llm");
+    if (path === "/check") {
+      if (result.models) {
+        subscriptionCatalogs.set(data.name, result.models);
+        syncEffort();
+      }
+      message("llm-status", "Каталог доступен. Моделей — " + result.count);
+      return;
+    }
+    if (!data || data.remove === "connection") subscriptionCatalogs.clear();
+    profileState = result;
+    renderProfiles();
+    message("llm-status", data ? "Сохранено. Для применения перезапустите Bridge." : "");
+  } catch (error) {
+    message("llm-status", error.message, true);
+  } finally {
+    profilesBusy = false;
+    byId("llm-fields").disabled = !profileState;
+  }
+}
+
+function setupProfiles() {
+  routeOptions(byId("llm-error-route"));
+  byId("llm-error-route").addEventListener("change", showErrorProfile);
+  byId("llm-routing").addEventListener("submit", saveProfileRouting);
+  byId("rule-route").addEventListener("change", showProfileChoice);
+  byId("llm-refresh").addEventListener("click", () => loadProfiles());
+  byId("llm-clear").addEventListener("click", () => editProfile("", null));
+  byId("llm-connection").addEventListener("change", syncEffort);
+  byId("llm-api").addEventListener("change", () => {
+    const chat = byId("llm-api").value === "chatgpt";
+    byId("llm-url-label").hidden = chat;
+    byId("llm-url").disabled = chat;
+    byId("llm-url").required = !chat;
+  });
+  byId("llm-add").addEventListener("submit", event => {
+    event.preventDefault();
+    const api = byId("llm-api").value;
+    loadProfiles("", { name: byId("llm-name").value.trim(), connection: { api, base_url: api === "chatgpt" ? "" : byId("llm-url").value.trim() } });
+  });
+  byId("llm-save").addEventListener("submit", event => {
+    event.preventDefault();
+    const name = byId("llm-profile").value.trim();
+    if (!byId("llm-profile").readOnly && Object.hasOwn(profileState.profiles, name)) {
+      message("llm-status", "Такой профиль уже есть. Выберите «Изменить».", true);
+      return;
+    }
+    loadProfiles("", { name, color: byId("llm-color").value.trim(), profile: {
+      fallback_profile: byId("llm-fallback").value, disabled: !byId("llm-enabled").checked,
+      strip_prefixes: byId("llm-prefixes").value.split("\n").map(line => line.trim()).filter(Boolean),
+      timeout_ms: Number(byId("llm-timeout").value),
+      connection: byId("llm-connection").value, model: byId("llm-model").value.trim(),
+      reasoning_effort: byId("llm-effort").value, system_prompt: byId("llm-prompt").value,
+      fallback_notice: byId("llm-notice").value
+    } });
   });
 }

@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/skrashevich/quasar-bridge/internal/bridge"
@@ -32,16 +31,26 @@ func newLLMClient(cfg config, apiKey string) *llm.Client {
 }
 
 func newLLMProfiles(cfg config) map[string]bridge.LLMProfile {
+	return profilesForFile(cfg, "")
+}
+
+func profilesForFile(cfg config, path string) map[string]bridge.LLMProfile {
 	profiles := make(map[string]bridge.LLMProfile, len(cfg.LLMProfiles))
 	for name, p := range cfg.LLMProfiles {
-		client := &llm.Client{BaseURL: p.BaseURL, Model: p.Model, API: "chat_completions", ChatParameters: p.ChatParameters}
-		if p.APIKeyEnv != "" {
-			client.APIKey = os.Getenv(p.APIKeyEnv)
-			if client.APIKey == "" {
-				slog.Warn("llm_profile_key_missing", "profile", name, "environment", p.APIKeyEnv)
-			}
+		if p.Disabled {
+			continue
 		}
-		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt, FallbackNotice: p.FallbackNotice}
+		conn := cfg.profileConnection(p)
+		key := providerKey(path, p.Connection, conn)
+		if conn.APIKeyEnv != "" && key == "" {
+			slog.Warn("llm_profile_key_missing", "profile", name, "environment", conn.APIKeyEnv)
+		}
+		client := newLLMClient(config{
+			LLMAPI: conn.API, LLMBaseURL: conn.BaseURL, LLMModel: p.Model,
+			LLMChatGPTAuthFile: cfg.LLMChatGPTAuthFile, LLMReasoningEffort: p.ReasoningEffort,
+			LLMMaxOutputTokens: cfg.LLMMaxOutputTokens, LLMChatParameters: p.ChatParameters,
+		}, key)
+		profiles[name] = bridge.LLMProfile{LLM: client, SystemPrompt: p.SystemPrompt, FallbackNotice: p.FallbackNotice, FallbackProfile: p.FallbackProfile, Timeout: time.Duration(p.TimeoutMS) * time.Millisecond}
 	}
 	return profiles
 }
