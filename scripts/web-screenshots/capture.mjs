@@ -91,6 +91,17 @@ async function checkRouting(page, output) {
     assert.equal(result.classifier_called, false);
     await page.locator("#routing-result").waitFor();
   };
+  await page.evaluate(() => {
+    const rule = { route: "llm", source: "rule", rule: "demo" };
+    renderRouteComparison("routing-result", {
+      active: { ...rule, llm_profile: "fast" },
+      saved: { ...rule, llm_profile: "smart" }
+    });
+  });
+  const targets = await page.locator("#routing-result strong").allTextContents();
+  assert.equal(targets.length, 2);
+  assert.match(targets[0], /fast/);
+  assert.match(targets[1], /smart/);
   await test.getByLabel("ID слова активации").fill("another");
   await check("home_devices");
   await test.getByLabel("ID слова активации").fill("demo");

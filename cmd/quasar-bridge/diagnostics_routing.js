@@ -17,6 +17,11 @@ const ruleFields = [
   ["regex", "Регулярное выражение Go"]
 ];
 
+function routeTarget(decision) {
+  const name = routeName(decision.route);
+  return decision.llm_profile ? name + " · " + decision.llm_profile : name;
+}
+
 function routeOptions(select) {
   select.replaceChildren(...["yandex", "llm", "home"].map(route => new Option(routeName(route), route)));
 }
@@ -52,7 +57,7 @@ function showRouting() {
     const title = element("strong", "", ruleLabel(rule.name));
     if (defaultRuleLabels.has(rule.name)) title.append(element("small", "rule-id", rule.name));
     copy.append(title, element("span", "small muted", summary.join(" · ")));
-    const target = element("span", "rule-target", rule.llm_profile || routeName(rule.route));
+    const target = element("span", "rule-target", routeTarget(rule));
     if (rule.disabled) target.append(element("small", "", "Выключено"));
     const edit = element("button", "quiet", "Изменить");
     edit.type = "button";
@@ -123,13 +128,13 @@ async function testLiveRoute() {
     const result = await post("api/decide", { text: byId("routing-phrase").value.trim(), wake_word: byId("routing-wake").value.trim() }, 80000);
     if (version !== routingView.testVersion) return;
     const source = sourceNames[result.source] || result.source;
-    message("routing-live-result", [routeName(result.route), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
+    message("routing-live-result", [routeTarget(result), source, result.rule && ruleLabel(result.rule)].filter(Boolean).join(" · "));
   } catch (error) { if (version === routingView.testVersion) message("routing-live-result", error.message, true); }
   finally { button.disabled = false; }
 }
 
 function renderRouteComparison(id, { active, saved }) {
-  const same = active.route === saved.route && active.rule === saved.rule && active.source === saved.source;
+  const same = active.route === saved.route && active.rule === saved.rule && active.source === saved.source && active.llm_profile === saved.llm_profile;
   const versions = same ? [["Действующие и сохранённые правила", active]] : [["Действующие правила", active], ["Сохранённые правила", saved]];
   const output = byId(id);
   output.replaceChildren(...versions.map(([title, decision]) => {
@@ -137,7 +142,7 @@ function renderRouteComparison(id, { active, saved }) {
     let reason = sourceNames[decision.source] || decision.source;
     if (decision.rule) reason = "Совпало правило «" + ruleLabel(decision.rule) + "».";
     else if (decision.route === "classify") reason = "В реальном запросе обработчика выберет модель.";
-    section.append(element("h3", "", title), element("strong", "", routeName(decision.route)), element("p", "small muted", reason));
+    section.append(element("h3", "", title), element("strong", "", routeTarget(decision)), element("p", "small muted", reason));
     return section;
   }));
   output.hidden = false;
@@ -236,7 +241,7 @@ async function previewRule(event) {
     message("rule-preview-result", "Проверяем условия…");
     const { matched } = await post("api/routing/preview", { rule, text, wake_word: byId("rule-wake").value.trim() });
     if (version !== routingView.previewVersion) return;
-    let result = matched ? "Условия совпали. Обработчик — " + routeName(rule.route) + "." : "Фраза не подходит под условия правила.";
+    let result = matched ? "Условия совпали. Обработчик — " + routeTarget(rule) + "." : "Фраза не подходит под условия правила.";
     if (rule.disabled) result += " Правило выключено и пропускается при маршрутизации.";
     message("rule-preview-result", result);
   } catch (error) {
