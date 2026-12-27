@@ -486,6 +486,8 @@ func (e *Engine) Decide(ctx context.Context, text string) (decision RouteDecisio
 	decision = RouteDecision{Route: choice.Route, Source: "classifier"}
 	if _, ok := p.classifier.LLMProfiles[choice.LLMProfile]; ok && choice.Route == "llm" {
 		decision.LLMProfile = choice.LLMProfile
+	} else if _, ok := p.classifier.LLMProfiles[p.classifier.LLMProfile]; ok && choice.Route == "llm" && choice.LLMProfile == "" {
+		decision.LLMProfile = p.classifier.LLMProfile
 	}
 	return decision
 }

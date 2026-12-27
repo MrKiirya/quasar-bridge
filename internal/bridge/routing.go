@@ -163,6 +163,10 @@ func defaultMusicFromSiteRule() RoutingRule {
 	}}
 }
 
+func defaultComplexRule() RoutingRule {
+	return RoutingRule{Name: "complex_queries", Route: "llm", Match: RoutingMatch{ContainsAny: append(DefaultStripPrefixes(), "напиши код", "напиши программу", "реши задачу", "проанализируй", "сравни варианты", "объясни подробно")}}
+}
+
 func DefaultRoutingConfig() RoutingConfig {
 	ttsHowTo := []string{
 		"скажи как ", "скажи, как ", "скажите как ", "скажите, как ",
@@ -186,7 +190,7 @@ func DefaultRoutingConfig() RoutingConfig {
 					{"включ", "выключ", "открой", "закрой", "установ", "постав", "сделай", "прибав", "убав", "температур", "влажност", "состояни", "проверь", "горит", "работает"},
 				}, ContainsNone: []string{"песню", "песни", "музыку", "радио", "трек"},
 			}},
-			{Name: "complex_queries", Route: "llm", Match: RoutingMatch{ContainsAny: append(DefaultStripPrefixes(), "напиши код", "напиши программу", "реши задачу", "проанализируй", "сравни варианты", "объясни подробно")}},
+			defaultComplexRule(),
 			{Name: "yandex_services", Route: "yandex", Match: RoutingMatch{ContainsAny: []string{"погода", "погоду", "таймер", "будильник", "музыку", "радио", "песню", "трек", "который час", "день недели"}}},
 		},
 		DefaultRoute: "classify",
@@ -256,6 +260,8 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 	p := &RoutingPolicy{refusalProfile: cfg.Refusal.LLMProfile, defaultRoute: cfg.DefaultDestination(), classifier: cfg.Classifier, classifierEnabled: cfg.ClassifierEnabled(), refusalEnabled: cfg.Refusal.Enabled}
 	names := map[string]bool{}
 	defaultMusic := defaultMusicFromSiteRule()
+	defaultComplex := defaultComplexRule()
+	classifyComplex := p.classifierEnabled && cfg.Classifier.LLMProfile != "" && len(cfg.Classifier.LLMProfiles) > 0
 	for i, rule := range cfg.Rules {
 		fail := func(reason string) (*RoutingPolicy, error) { return nil, fmt.Errorf("routing rule %d: %s", i, reason) }
 		if strings.TrimSpace(rule.Name) == "" || names[rule.Name] {
@@ -306,7 +312,8 @@ func CompileRouting(cfg RoutingConfig) (*RoutingPolicy, error) {
 			}
 		}
 		r.musicFromSite = reflect.DeepEqual(rule, defaultMusic)
-		if !rule.Disabled {
+		// Let a named classifier choose the complexity, unless the rule was customized.
+		if !rule.Disabled && !(classifyComplex && reflect.DeepEqual(rule, defaultComplex)) {
 			p.rules = append(p.rules, r)
 		}
 	}

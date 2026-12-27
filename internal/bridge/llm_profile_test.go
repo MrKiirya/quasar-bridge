@@ -368,3 +368,40 @@ func TestNamedFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestClassifierSelectsComplexRequests(t *testing.T) {
+	cfg := DefaultRoutingConfig()
+	cfg.Classifier.LLMProfile = "fast"
+	cfg.Classifier.LLMProfiles = map[string]string{"fast": "обычные запросы", "smart": "программирование"}
+	calls := 0
+	e := &Engine{LLMProfiles: map[string]LLMProfile{"fast": {LLM: completionFunc(func(_ context.Context, m []llm.Message, _ bool) (string, error) {
+		calls++
+		if strings.Contains(m[len(m)-1].Content, "код") {
+			return `{"route":"llm","llm_profile":"smart"}`, nil
+		}
+		return `{"route":"llm"}`, nil
+	})}}}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "напиши код"); d.LLMProfile != "smart" || d.Source != "classifier" {
+		t.Fatal(d)
+	}
+	if d := e.Decide(t.Context(), "обычный вопрос"); d.LLMProfile != "fast" {
+		t.Fatal(d)
+	}
+	if d := e.Decide(t.Context(), "поставь таймер"); d.Route != "yandex" || calls != 2 {
+		t.Fatal(d, calls)
+	}
+	for i := range cfg.Rules {
+		if cfg.Rules[i].Name == "complex_queries" {
+			cfg.Rules[i].LLMProfile = "fast"
+		}
+	}
+	if err := e.SetRouting(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if d := e.Decide(t.Context(), "напиши код"); d.LLMProfile != "fast" || d.Source != "rule" {
+		t.Fatal(d)
+	}
+}
