@@ -31,17 +31,26 @@ type diagnosticsConfig struct {
 	Port          int  `json:"port"`
 }
 
-// llmProfileConfig is an additional Chat Completions model selected by
-// routing rules. The token comes from the environment, never from this file.
-type llmProfileConfig struct {
-	BaseURL        string         `json:"base_url"`
-	Model          string         `json:"model"`
-	APIKeyEnv      string         `json:"api_key_env,omitempty"`
-	SystemPrompt   string         `json:"system_prompt,omitempty"`
-	FallbackNotice string         `json:"fallback_notice,omitempty"`
-	ChatParameters map[string]any `json:"chat_parameters,omitempty"`
+const subscriptionBaseURL = "https://api.openai.com/v1"
+
+type llmConnection struct {
+	API       string `json:"api"`
+	BaseURL   string `json:"base_url,omitempty"`
+	APIKeyEnv string `json:"api_key_env,omitempty"`
 }
 
+type llmProfileConfig struct {
+	Connection      string         `json:"connection,omitempty"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	BaseURL         string         `json:"base_url,omitempty"`
+	Model           string         `json:"model"`
+	APIKeyEnv       string         `json:"api_key_env,omitempty"`
+	SystemPrompt    string         `json:"system_prompt,omitempty"`
+	FallbackNotice  string         `json:"fallback_notice,omitempty"`
+	ChatParameters  map[string]any `json:"chat_parameters,omitempty"`
+}
+
+type llmConnections map[string]llmConnection
 type llmProfiles map[string]llmProfileConfig
 
 type config struct {
@@ -67,6 +76,7 @@ type config struct {
 	LLMHostedTools     []string             `json:"llm_hosted_tools"`
 	LLMChatParameters  map[string]any       `json:"llm_chat_parameters"`
 	LLMStripPrefixes   []string             `json:"llm_strip_prefixes"`
+	LLMConnections     llmConnections       `json:"llm_connections,omitempty"`
 	LLMProfiles        llmProfiles          `json:"llm_profiles,omitempty"`
 	LLMTTSMarkup       bool                 `json:"llm_tts_markup"`
 	HomeWarmArea       string               `json:"home_warm_area"`
@@ -141,13 +151,36 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 	if cfg.LLMAPI != "chat_completions" && cfg.LLMAPI != "responses" && cfg.LLMAPI != "chatgpt" {
 		return cfg, errors.New("llm_api must be chat_completions, responses or chatgpt")
 	}
+	usesSubscription := cfg.LLMAPI == "chatgpt"
+	for name, conn := range cfg.LLMConnections {
+		if strings.TrimSpace(name) == "" {
+			return cfg, errors.New("empty llm_connections name")
+		}
+		switch conn.API {
+		case "chatgpt":
+			if conn.APIKeyEnv != "" || (conn.BaseURL != "" && strings.TrimRight(conn.BaseURL, "/") != subscriptionBaseURL) {
+				return cfg, fmt.Errorf("llm_connections %q: chatgpt requires the OpenAI endpoint and no API key", name)
+			}
+			conn.BaseURL = subscriptionBaseURL
+			usesSubscription = true
+		case "chat_completions", "responses":
+			if !validEndpoint(conn.BaseURL, "http", "https") {
+				return cfg, fmt.Errorf("llm_connections %q: invalid base_url", name)
+			}
+		default:
+			return cfg, fmt.Errorf("llm_connections %q: unsupported api", name)
+		}
+		cfg.LLMConnections[name] = conn
+	}
 	if cfg.LLMAPI == "chatgpt" {
 		if cfg.LLMBaseURL == "" {
-			cfg.LLMBaseURL = "https://api.openai.com/v1"
+			cfg.LLMBaseURL = subscriptionBaseURL
 		}
-		if strings.TrimRight(cfg.LLMBaseURL, "/") != "https://api.openai.com/v1" {
+		if strings.TrimRight(cfg.LLMBaseURL, "/") != subscriptionBaseURL {
 			return cfg, errors.New("chatgpt requires llm_base_url https://api.openai.com/v1")
 		}
+	}
+	if usesSubscription {
 		if cfg.LLMChatGPTAuthFile == "" {
 			path, err := chatgpt.DefaultPath()
 			if err != nil {
@@ -173,7 +206,7 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		if cfg.LLMAPI != "responses" && cfg.LLMAPI != "chatgpt" {
 			return cfg, errors.New("llm_reasoning_effort requires llm_api responses or chatgpt")
 		}
-		if !slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, cfg.LLMReasoningEffort) {
+		if !validReasoningEffort(cfg.LLMReasoningEffort) {
 			return cfg, errors.New("invalid llm_reasoning_effort")
 		}
 	}
@@ -254,7 +287,17 @@ func parseConfig(raw []byte, modelOptional bool) (config, error) {
 		return cfg, err
 	}
 	for name, profile := range cfg.LLMProfiles {
-		if strings.TrimSpace(name) == "" || strings.TrimSpace(profile.Model) == "" || !validEndpoint(profile.BaseURL, "http", "https") {
+		conn := cfg.profileConnection(profile)
+		if profile.Connection != "" && (conn.API == "" || profile.BaseURL != "" || profile.APIKeyEnv != "") {
+			return cfg, fmt.Errorf("llm_profiles %q needs a known connection without inline base_url or api_key_env", name)
+		}
+		if profile.ReasoningEffort != "" && (conn.API == "chat_completions" || !validReasoningEffort(profile.ReasoningEffort)) {
+			return cfg, fmt.Errorf("llm_profiles %q: invalid reasoning_effort for this API", name)
+		}
+		if len(profile.ChatParameters) > 0 && conn.API != "chat_completions" {
+			return cfg, fmt.Errorf("llm_profiles %q: chat_parameters requires chat_completions", name)
+		}
+		if strings.TrimSpace(name) == "" || strings.TrimSpace(profile.Model) == "" || !validEndpoint(conn.BaseURL, "http", "https") {
 			return cfg, fmt.Errorf("llm_profiles %q requires a name, base_url and model", name)
 		}
 		if err := llm.ValidateChatParameters(profile.ChatParameters); err != nil {
@@ -289,4 +332,15 @@ func validEndpoint(raw string, schemes ...string) bool {
 		}
 	}
 	return false
+}
+
+func validReasoningEffort(effort string) bool {
+	return slices.Contains([]string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}, effort)
+}
+
+func (cfg config) profileConnection(p llmProfileConfig) llmConnection {
+	if p.Connection != "" {
+		return cfg.LLMConnections[p.Connection]
+	}
+	return llmConnection{API: "chat_completions", BaseURL: p.BaseURL, APIKeyEnv: p.APIKeyEnv}
 }

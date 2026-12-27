@@ -26,6 +26,32 @@ station-wakeword с меткой (его маршрут выбирают пра�
 Продолжение пишется в лог как `native_conversation`, решение — с источником
 `conversation`. Работает только вместе с `listen_after_reply`; нужен перезапуск.
 
+## Именованные подключения
+
+Несколько профилей могут использовать одну авторизацию и одну модель с разной глубиной рассуждения.
+Войдите в ChatGPT через панель и замените `MODEL_ID` на идентификатор из каталога подписки.
+Проверьте, что модель поддерживает выбранные уровни. Лимиты подписки общие.
+
+```json
+{
+  "llm_connections": {
+    "account": {"api": "chatgpt"},
+    "service": {"api": "responses", "base_url": "https://provider.example/v1", "api_key_env": "SERVICE_KEY"}
+  },
+  "llm_profiles": {
+    "fast": {"connection": "account", "model": "MODEL_ID", "reasoning_effort": "low"},
+    "smart": {"connection": "account", "model": "MODEL_ID", "reasoning_effort": "high"},
+    "other": {"connection": "service", "model": "OTHER_MODEL_ID"}
+  }
+}
+```
+
+Выберите имя профиля в `routing.rules[].llm_profile`, затем перезапустите мост.
+Для ChatGPT используется штатный адрес OpenAI и общий файл входа. Указывать ключ нельзя.
+Для `responses` и `chat_completions` задайте адрес API и при необходимости имя переменной окружения с ключом.
+При использовании `connection` адрес и источник ключа задаются только у подключения.
+Существующие профили с собственным адресом продолжают работать без изменений.
+
 ## Дополнительная модель по фразе
 
 Основная модель отвечает на все вопросы нейросети, а правило `routing` может выбрать другую:
@@ -49,7 +75,7 @@ station-wakeword с меткой (его маршрут выбирают пра�
 }
 ```
 
-Профиль работает по Chat Completions; `chat_parameters` — те же, что `llm_chat_parameters`. Ключ берётся
+Профиль с собственным адресом работает по Chat Completions, `chat_parameters` — те же, что `llm_chat_parameters`. Ключ берётся
 из переменной окружения `api_key_env`, без `system_prompt` действует основной промпт. Инструменты моста
 (MCP, веб, история) дополнительной модели не передаются: поиск она должна уметь сама. Ответ ждут до 45 секунд.
 
@@ -146,6 +172,9 @@ framebuffer остаётся тёмным, до следующего запус�
 | Ключ | Описание |
 | --- | --- |
 | `llm_conversation` | Оставлять у нейросети вопрос, который колонка слушает сразу после её ответа; по умолчанию `false`, требует `listen_after_reply`, требуется перезапуск |
+| `llm_connections` | Именованные подключения. Обязательное поле `api` принимает `chatgpt`, `responses` или `chat_completions`. Для двух последних нужен `base_url`, поле `api_key_env` необязательно. |
+| `llm_profiles.<имя>.connection` | Имя подключения вместо собственных `base_url` и `api_key_env`. Поле `model` обязательно. |
+| `llm_profiles.<имя>.reasoning_effort` | Для Responses и ChatGPT допустимы `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` в зависимости от модели. Для Chat Completions используйте `chat_parameters`. |
 | `llm_profiles` | Дополнительные модели для правил с `llm_profile` и классификатора: `base_url`, `model`, `api_key_env`, `system_prompt`, `fallback_notice`, `chat_parameters`; при ошибке отвечает основная модель; требуется перезапуск |
 | `routing.classifier.llm_profiles` | Какие вопросы классификатор отдаёт дополнительной модели: имя профиля → описание; применяется reload без перезапуска |
 | `route_indicator` | Перекраска анимации кольца по маршруту: `enabled`, `colors`, `idle_ms`, `max_ms`; только `hybrid`, по умолчанию выключена; требуется перезапуск |
